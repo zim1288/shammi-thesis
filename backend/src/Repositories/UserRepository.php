@@ -1,16 +1,43 @@
 <?php
 namespace App\Repositories;
 
+require_once __DIR__ . '/../Core/MongoConnection.php';
+
+use App\Core\MongoConnection;
+
 /**
  * Repository: Clinician User Accounts & Credentials Manager
  * ESP32 Home Patient Monitoring System
+ *
+ * Persists clinician user accounts in MongoDB Atlas (cloud database) so credentials
+ * remain permanent across Render server restarts/spin-downs, while keeping
+ * local JSON file fallback as an atomic local backup.
  */
 class UserRepository {
+    private MongoConnection $db;
+    private string $collection = 'users';
     private string $filePath;
 
     public function __construct() {
+        $this->db = MongoConnection::getInstance();
         $this->filePath = __DIR__ . '/../../data_store/users.json';
-        if (!file_exists($this->filePath)) {
+
+        // Ensure default clinician accounts exist if store is empty
+        $this->seedDefaultsIfEmpty();
+    }
+
+    /**
+     * Seed default doctor accounts if neither MongoDB nor local file has users
+     */
+    private function seedDefaultsIfEmpty(): void {
+        $existingCount = 0;
+        try {
+            $existingCount = $this->db->count($this->collection);
+        } catch (\Throwable $e) {
+            $existingCount = count($this->readJson());
+        }
+
+        if ($existingCount === 0) {
             $initialPassword = getenv('INITIAL_DOCTOR_PASSWORD') ?: 'Doctor@2026!';
             $defaultUsers = [
                 [
@@ -22,16 +49,29 @@ class UserRepository {
                     'role'          => 'attending_physician',
                     'ward'          => 'ICU Step-Down',
                     'created_at'    => date('c')
+                ],
+                [
+                    'id'            => 'USR-002',
+                    'username'      => 'admin',
+                    'email'         => 'admin@monitoring.local',
+                    'password_hash' => password_hash($initialPassword, PASSWORD_DEFAULT),
+                    'full_name'     => 'Dr. S. Jenkins, MD',
+                    'role'          => 'lead_researcher',
+                    'ward'          => 'ICU Step-Down',
+                    'created_at'    => date('c')
                 ]
             ];
-            $this->saveAll($defaultUsers);
+
+            foreach ($defaultUsers as $u) {
+                try {
+                    $this->db->insert($this->collection, $u);
+                } catch (\Throwable $e) {}
+            }
+            $this->writeJson($defaultUsers);
         }
     }
 
-    /**
-     * Retrieve all user records with thread-safe atomic reading
-     */
-    public function getAll(): array {
+    private function readJson(): array {
         if (!file_exists($this->filePath)) {
             return [];
         }
@@ -40,10 +80,7 @@ class UserRepository {
         return is_array($data) ? $data : [];
     }
 
-    /**
-     * Persist user records with exclusive file locking (LOCK_EX)
-     */
-    public function saveAll(array $users): bool {
+    private function writeJson(array $users): bool {
         return file_put_contents(
             $this->filePath,
             json_encode($users, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
@@ -52,13 +89,50 @@ class UserRepository {
     }
 
     /**
-     * Find user by username or email
+     * Retrieve all user records
+     */
+    public function getAll(): array {
+        try {
+            $mongoUsers = $this->db->query($this->collection);
+            if (!empty($mongoUsers)) {
+                return $mongoUsers;
+            }
+        } catch (\Throwable $e) {}
+
+        return $this->readJson();
+    }
+
+    /**
+     * Persist user records (backward-compatible helper)
+     */
+    public function saveAll(array $users): bool {
+        return $this->writeJson($users);
+    }
+
+    /**
+     * Find user by username or email (case-insensitive)
      */
     public function findByUsernameOrEmail(string $identifier): ?array {
         $cleanId = trim($identifier);
+        if (empty($cleanId)) {
+            return null;
+        }
+
+        // 1. Direct query in MongoDB
+        try {
+            $found = $this->db->findOne($this->collection, ['email' => strtolower($cleanId)])
+                ?: $this->db->findOne($this->collection, ['username' => $cleanId])
+                ?: $this->db->findOne($this->collection, ['email' => $cleanId]);
+
+            if ($found) {
+                return $found;
+            }
+        } catch (\Throwable $e) {}
+
+        // 2. Fallback case-insensitive scan across records
         $users = $this->getAll();
         foreach ($users as $u) {
-            if (strcasecmp($u['username'], $cleanId) === 0 || 
+            if ((!empty($u['username']) && strcasecmp($u['username'], $cleanId) === 0) || 
                 (!empty($u['email']) && strcasecmp($u['email'], $cleanId) === 0)) {
                 return $u;
             }
@@ -82,71 +156,100 @@ class UserRepository {
     }
 
     /**
-     * Create a new user account
+     * Create a new user account (Persists in MongoDB Atlas & local backup)
      */
     public function create(array $userData): ?array {
-        $users = $this->getAll();
+        $cleanEmail = strtolower(trim($userData['email']));
 
-        // Check if email already exists
-        foreach ($users as $u) {
-            if (!empty($u['email']) && strcasecmp($u['email'], $userData['email']) === 0) {
-                return null; // Already exists
-            }
+        // Check if email or username already exists
+        if ($this->findByUsernameOrEmail($cleanEmail)) {
+            return null; // Already exists
         }
 
+        $userId = 'USR-' . strtoupper(substr(md5(uniqid()), 0, 6));
         $newUser = [
-            'id'            => 'USR-' . strtoupper(substr(md5(uniqid()), 0, 6)),
-            'username'      => $userData['email'],
-            'email'         => $userData['email'],
+            'id'            => $userId,
+            'username'      => $cleanEmail,
+            'email'         => $cleanEmail,
             'password_hash' => password_hash($userData['password'], PASSWORD_DEFAULT),
-            'full_name'     => $userData['name'],
+            'full_name'     => trim($userData['name']),
             'role'          => $userData['role'] ?? 'attending_physician',
             'ward'          => $userData['ward'] ?? 'ICU Step-Down',
             'created_at'    => date('c')
         ];
 
-        $users[] = $newUser;
-        $this->saveAll($users);
+        // 1. Save to MongoDB Atlas (Persistent across Render restarts)
+        try {
+            $this->db->insert($this->collection, $newUser);
+        } catch (\Throwable $e) {
+            error_log("Failed to insert user into MongoDB: " . $e->getMessage());
+        }
+
+        // 2. Sync to local JSON backup
+        $localUsers = $this->readJson();
+        $localUsers[] = $newUser;
+        $this->writeJson($localUsers);
 
         return $newUser;
     }
 
     /**
-     * Update user password securely using bcrypt
+     * Update user password securely using bcrypt (Persists in MongoDB Atlas & local backup)
      */
     public function updatePassword(string $email, string $newPassword): bool {
         $cleanEmail = strtolower(trim($email));
-        $users = $this->getAll();
-        $found = false;
+        $existing = $this->findByUsernameOrEmail($cleanEmail);
+        $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $updatedAt = date('c');
 
-        foreach ($users as &$user) {
-            if ((!empty($user['email']) && strcasecmp($user['email'], $cleanEmail) === 0) ||
-                (!empty($user['username']) && strcasecmp($user['username'], $cleanEmail) === 0)) {
-                $user['password_hash'] = password_hash($newPassword, PASSWORD_DEFAULT);
-                $user['updated_at'] = date('c');
-                $found = true;
-                break;
+        if ($existing) {
+            // Update in MongoDB
+            try {
+                $this->db->update(
+                    $this->collection,
+                    ['email' => $existing['email'] ?? $cleanEmail],
+                    ['password_hash' => $newHash, 'updated_at' => $updatedAt]
+                );
+            } catch (\Throwable $e) {
+                error_log("Failed to update password in MongoDB: " . $e->getMessage());
             }
-        }
-        unset($user);
 
-        if ($found) {
-            return $this->saveAll($users);
+            // Sync local JSON
+            $localUsers = $this->readJson();
+            foreach ($localUsers as &$u) {
+                if ((!empty($u['email']) && strcasecmp($u['email'], $cleanEmail) === 0) ||
+                    (!empty($u['username']) && strcasecmp($u['username'], $cleanEmail) === 0)) {
+                    $u['password_hash'] = $newHash;
+                    $u['updated_at'] = $updatedAt;
+                    break;
+                }
+            }
+            unset($u);
+            $this->writeJson($localUsers);
+            return true;
         }
 
-        // If user wasn't in users.json yet, create entry so they can authenticate
+        // If user wasn't in system yet, create new user entry
         $newUser = [
             'id'            => 'USR-' . strtoupper(substr(md5(uniqid()), 0, 6)),
             'username'      => $cleanEmail,
             'email'         => $cleanEmail,
-            'password_hash' => password_hash($newPassword, PASSWORD_DEFAULT),
+            'password_hash' => $newHash,
             'full_name'     => 'Dr. ' . ucfirst(explode('@', $cleanEmail)[0]) . ', MD',
             'role'          => 'attending_physician',
             'ward'          => 'ICU Step-Down',
-            'created_at'    => date('c'),
-            'updated_at'    => date('c')
+            'created_at'    => $updatedAt,
+            'updated_at'    => $updatedAt
         ];
-        $users[] = $newUser;
-        return $this->saveAll($users);
+
+        try {
+            $this->db->insert($this->collection, $newUser);
+        } catch (\Throwable $e) {}
+
+        $localUsers = $this->readJson();
+        $localUsers[] = $newUser;
+        $this->writeJson($localUsers);
+
+        return true;
     }
 }
