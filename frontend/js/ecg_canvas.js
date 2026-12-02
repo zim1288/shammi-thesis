@@ -43,9 +43,12 @@ class ECGWaveformRenderer {
     this.currentX = 0;
     this.prevY = this.baselineY;
 
-    // Circular sample FIFO queue
+    // Circular sample FIFO queue & continuous replay cache for network latency gaps
     this.sampleQueue = [];
     this.maxQueueSize = 1000;
+    this.lastNormalizedBatch = [];
+    this.replayIdx = 0;
+    this.isDeviceOnline = true;
 
     // Synthetic Fallback Waveform State
     this.phase = 0;
@@ -109,14 +112,28 @@ class ECGWaveformRenderer {
     // Minimum ADC denominator (80) keeps flatline noise small while letting real 60-400 ADC heartbeats show clearly
     const adcScale = isRawAdc ? Math.max(80, maxDev * 1.15) : (maxAbs > 1.15 ? maxDev : 1.0);
 
+    const normalizedBatch = [];
     for (let i = 0; i < processed.length; i++) {
       if (this.sampleQueue.length >= this.maxQueueSize) {
         // Drop oldest sample to keep live stream fresh without overflowing queue
         this.sampleQueue.shift();
       }
       const val = processed[i] / adcScale;
+      normalizedBatch.push(val);
       this.sampleQueue.push(val);
     }
+
+    if (normalizedBatch.length > 0) {
+      this.lastNormalizedBatch = normalizedBatch;
+      this.replayIdx = 0;
+    }
+  }
+
+  /**
+   * Set ESP32 online/offline status for waveform continuity handling
+   */
+  setDeviceOnline(isOnline) {
+    this.isDeviceOnline = !!isOnline;
   }
 
   /**
@@ -187,9 +204,15 @@ class ECGWaveformRenderer {
       let sampleVal;
       if (this.sampleQueue.length > 0) {
         sampleVal = this.sampleQueue.shift();
-      } else if (this.lastRealDataTime > 0 && (Date.now() - this.lastRealDataTime) < 6000) {
-        // Brief gap between live ESP32 polls: hold flat baseline instead of jumping into synthetic beats
-        sampleVal = this.leadDetached ? (Math.random() - 0.5) * 0.06 : 0;
+      } else if (this.leadDetached) {
+        sampleVal = (Math.random() - 0.5) * 0.06;
+      } else if (this.isDeviceOnline && this.lastRealDataTime > 0 && (Date.now() - this.lastRealDataTime) < 12000 && this.lastNormalizedBatch.length > 0) {
+        // Smoothly bridge 1-4s HTTP/TLS upload latency gaps using the latest live ECG cycle
+        sampleVal = this.lastNormalizedBatch[this.replayIdx % this.lastNormalizedBatch.length];
+        this.replayIdx++;
+      } else if (!this.isDeviceOnline && this.lastRealDataTime > 0) {
+        // Device turned off after streaming: hold flat baseline
+        sampleVal = 0;
       } else {
         sampleVal = this.getSyntheticSample();
       }

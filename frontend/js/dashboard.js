@@ -180,6 +180,9 @@ document.addEventListener('DOMContentLoaded', () => {
     elDeviceMeta.innerText = `ID: ${device.device_uid || 'ESP32-NODE-01'} | RSSI: ${rssiDisplay} | Batt: ${battDisplay}`;
 
     // E. Sensor Contact & Validity Flags
+    if (typeof ecgRenderer.setDeviceOnline === 'function') {
+      ecgRenderer.setDeviceOnline(isOnline);
+    }
     const leadNormal = (vitals.ecg_lead_status === 'normal');
     elEcgLeadStatus.innerHTML = leadNormal
       ? '<span style="color:#10b981">● LO-/LO+ Normal</span>'
@@ -227,24 +230,53 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  let lastEcgBatchId = null;
+  const seenEcgBatchIds = new Set();
+  let ecgInitialized = false;
 
-  // 6. Fetch Latest Recorded ECG Batch (Continuous REST Polling)
+  // 6. Fetch Latest Recorded ECG Batches (Continuous Multi-Batch REST Polling)
   async function pollLatestEcgBatch() {
     try {
       const res = await fetch(`${APP_CONFIG.api.ecgLatest}?patient_id=${encodeURIComponent(currentPatientId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data && Array.isArray(json.data.samples) && json.data.samples.length > 0) {
-          const currentBatchId = json.data.batch_id || (json.data.samples[0] + '_' + json.data.samples.length);
-          if (currentBatchId !== lastEcgBatchId) {
-            lastEcgBatchId = currentBatchId;
-            ecgRenderer.pushSamples(json.data.samples);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (!json.success || !json.data) return;
+
+      const batches = Array.isArray(json.data.batches) && json.data.batches.length > 0
+        ? json.data.batches
+        : (Array.isArray(json.data.samples) && json.data.samples.length > 0
+            ? [{ batch_id: json.data.batch_id, samples: json.data.samples }]
+            : []);
+
+      if (batches.length === 0) return;
+
+      if (!ecgInitialized) {
+        ecgInitialized = true;
+        // On first load, buffer the newest 2 batches and mark all returned IDs as seen
+        const startIdx = Math.max(0, batches.length - 2);
+        batches.forEach((b, idx) => {
+          const id = b.batch_id || (Array.isArray(b.samples) ? b.samples[0] + '_' + b.samples.length : '');
+          if (id) seenEcgBatchIds.add(id);
+          if (idx >= startIdx && Array.isArray(b.samples) && b.samples.length > 0) {
+            ecgRenderer.pushSamples(b.samples);
           }
+        });
+        return;
+      }
+
+      for (const b of batches) {
+        if (!Array.isArray(b.samples) || b.samples.length === 0) continue;
+        const id = b.batch_id || (b.samples[0] + '_' + b.samples.length);
+        if (!seenEcgBatchIds.has(id)) {
+          seenEcgBatchIds.add(id);
+          if (seenEcgBatchIds.size > 50) {
+            const oldest = seenEcgBatchIds.values().next().value;
+            seenEcgBatchIds.delete(oldest);
+          }
+          ecgRenderer.pushSamples(b.samples);
         }
       }
     } catch (e) {
-      // Continue drawing baseline
+      // Continue drawing buffered waveform
     }
   }
 

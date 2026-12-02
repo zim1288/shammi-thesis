@@ -28,4 +28,19 @@ class EcgBatchRepository {
             ['sort' => ['created_at' => -1]]
         );
     }
+
+    /**
+     * Retrieve recent ECG waveform batches in chronological order
+     */
+    public function getRecentBatches(string $patientId, int $limit = 4): array {
+        $batches = $this->db->query(
+            $this->collection,
+            ['patient_id' => $patientId],
+            [
+                'sort'  => ['created_at' => -1],
+                'limit' => $limit
+            ]
+        );
+        return array_reverse($batches);
+    }
 }

@@ -26,29 +26,42 @@ $targetCode = $patient['patient_code'] ?? null;
 $targetId   = $patient['id'] ?? null;
 
 $repo = new EcgBatchRepository();
-$latestBatch = null;
+$recentBatches = [];
 
 if (!empty($targetCode)) {
-    $latestBatch = $repo->getLatestBatch($targetCode);
+    $recentBatches = $repo->getRecentBatches($targetCode, 4);
 }
-if (!$latestBatch && !empty($targetId)) {
-    $latestBatch = $repo->getLatestBatch($targetId);
+if (empty($recentBatches) && !empty($targetId)) {
+    $recentBatches = $repo->getRecentBatches($targetId, 4);
 }
-if (!$latestBatch && !empty($patientId)) {
-    $latestBatch = $repo->getLatestBatch($patientId);
+if (empty($recentBatches) && !empty($patientId)) {
+    $recentBatches = $repo->getRecentBatches($patientId, 4);
 }
 
-if (!$latestBatch) {
+if (empty($recentBatches)) {
     Response::success([
         'has_data' => false,
-        'samples'  => []
+        'samples'  => [],
+        'batches'  => []
     ], 'No ECG batch recorded yet');
 }
+
+$latestBatch = $recentBatches[count($recentBatches) - 1];
+$formattedBatches = array_map(function($b) {
+    return [
+        'batch_id'       => $b['id'] ?? '',
+        'sample_rate_hz' => $b['sample_rate_hz'] ?? 125,
+        'lead_name'      => $b['lead_name'] ?? 'Lead-II',
+        'samples'        => $b['samples'] ?? [],
+        'created_at'     => $b['created_at'] ?? null
+    ];
+}, $recentBatches);
 
 Response::success([
     'has_data'       => true,
     'batch_id'       => $latestBatch['id'] ?? '',
     'sample_rate_hz' => $latestBatch['sample_rate_hz'] ?? 125,
     'lead_name'      => $latestBatch['lead_name'] ?? 'Lead-II',
-    'samples'        => $latestBatch['samples'] ?? []
+    'samples'        => $latestBatch['samples'] ?? [],
+    'batches'        => $formattedBatches
 ]);
