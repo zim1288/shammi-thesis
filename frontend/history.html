@@ -73,7 +73,7 @@
           <p id="telemetrySubtitle" style="font-size: 12px; color: #94a3b8; margin-top: 2px;">Real-time sensor stream archive from ESP32 node</p>
         </div>
         <div style="display: flex; gap: 10px;">
-          <a id="btnDownloadTelemetryCsv" href="../api/vitals/history.php?patient_id=PT-8802&format=csv&limit=500" class="nav-btn primary" target="_blank">
+          <a id="btnDownloadTelemetryCsv" href="../api/vitals/history.php?format=csv&limit=500" class="nav-btn primary" target="_blank">
             📥 Download Biosignal CSV (500 pts)
           </a>
         </div>
@@ -113,7 +113,7 @@
           <p id="manualSubtitle" style="font-size: 12px; color: #94a3b8; margin-top: 2px;">Audit-trailed physical vitals entered manually by attending medical staff</p>
         </div>
         <div style="display: flex; gap: 10px;">
-          <a id="btnDownloadManualCsv" href="../api/blood_pressure/list.php?patient_id=PT-8802&format=csv" class="nav-btn" target="_blank">
+          <a id="btnDownloadManualCsv" href="../api/blood_pressure/list.php?format=csv" class="nav-btn" target="_blank">
             📥 Download Manual BP CSV
           </a>
         </div>
@@ -188,6 +188,16 @@
         console.error('Failed to load manual observations:', err);
       }
 
+      function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      }
+
       function renderTelemetryTable(history) {
         if (!history.length) {
           telemetryTableBody.innerHTML = '<tr><td colspan="8" style="padding: 20px; text-align: center; color: #64748b;">No continuous records logged yet.</td></tr>';
@@ -202,18 +212,18 @@
 
           return `
           <tr style="border-bottom: 1px solid #1f2937;">
-            <td style="padding: 10px; font-family: monospace; color: #64748b;">#${h.id}</td>
-            <td style="padding: 10px; font-family: monospace; color: #cbd5e1;">${formattedTime}</td>
-            <td style="padding: 10px; font-weight: bold; font-family: monospace; color: #10b981;">${h.ecg_heart_rate ?? '—'}</td>
-            <td style="padding: 10px; font-weight: bold; font-family: monospace; color: #06b6d4;">${h.max30102_pulse_rate ?? '—'}</td>
-            <td style="padding: 10px; font-family: monospace; color: #38bdf8;">${h.spo2 ? h.spo2 + '%' : '—'}</td>
-            <td style="padding: 10px; font-family: monospace; color: #f59e0b;">${h.ir_temperature ? h.ir_temperature + ' °C' : '—'}</td>
+            <td style="padding: 10px; font-family: monospace; color: #64748b;">#${escapeHtml(h.id)}</td>
+            <td style="padding: 10px; font-family: monospace; color: #cbd5e1;">${escapeHtml(formattedTime)}</td>
+            <td style="padding: 10px; font-weight: bold; font-family: monospace; color: #10b981;">${escapeHtml(h.ecg_heart_rate ?? '—')}</td>
+            <td style="padding: 10px; font-weight: bold; font-family: monospace; color: #06b6d4;">${escapeHtml(h.max30102_pulse_rate ?? '—')}</td>
+            <td style="padding: 10px; font-family: monospace; color: #38bdf8;">${h.spo2 ? escapeHtml(h.spo2) + '%' : '—'}</td>
+            <td style="padding: 10px; font-family: monospace; color: #f59e0b;">${h.ir_temperature ? escapeHtml(h.ir_temperature) + ' °C' : '—'}</td>
             <td style="padding: 10px;">
               <span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; ${h.ecg_lead_status === 'normal' ? 'background:rgba(16,185,129,0.15);color:#34d399;' : 'background:rgba(239,68,68,0.15);color:#f87171;'}">
-                ${h.ecg_lead_status}
+                ${escapeHtml(h.ecg_lead_status || 'unknown')}
               </span>
             </td>
-            <td style="padding: 10px; font-family: monospace; color: #9ca3af;">${h.signal_validity}</td>
+            <td style="padding: 10px; font-family: monospace; color: #9ca3af;">${escapeHtml(h.signal_validity || '—')}</td>
           </tr>
         `;
         }).join('');
@@ -233,12 +243,12 @@
 
           return `
           <tr style="border-bottom: 1px solid #1f2937;">
-            <td style="padding: 10px; font-family: monospace; color: #cbd5e1;">${formattedTime}</td>
+            <td style="padding: 10px; font-family: monospace; color: #cbd5e1;">${escapeHtml(formattedTime)}</td>
             <td style="padding: 10px; color: #a5b4fc; font-weight: 600;">Blood Pressure (NIBP)</td>
-            <td style="padding: 10px; font-family: monospace; font-weight: bold; color: #ffffff;">${r.systolic_bp} / ${r.diastolic_bp}</td>
-            <td style="padding: 10px; font-family: monospace; color: #38bdf8;">${r.pulse_rate ? r.pulse_rate + ' BPM' : '—'}</td>
-            <td style="padding: 10px; color: #9ca3af;">${r.notes || '—'}</td>
-            <td style="padding: 10px; color: #e2e8f0;">${r.recorded_by || 'Staff'}</td>
+            <td style="padding: 10px; font-family: monospace; font-weight: bold; color: #ffffff;">${escapeHtml(r.systolic_bp)} / ${escapeHtml(r.diastolic_bp)}</td>
+            <td style="padding: 10px; font-family: monospace; color: #38bdf8;">${r.pulse_rate ? escapeHtml(r.pulse_rate) + ' BPM' : '—'}</td>
+            <td style="padding: 10px; color: #9ca3af;">${escapeHtml(r.notes || '—')}</td>
+            <td style="padding: 10px; color: #e2e8f0;">${escapeHtml(r.recorded_by || 'Staff')}</td>
             <td style="padding: 10px;"><span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(99,102,241,0.15); color: #a5b4fc;">manual_entry</span></td>
           </tr>
           `;

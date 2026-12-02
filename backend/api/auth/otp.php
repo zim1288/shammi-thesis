@@ -86,6 +86,16 @@ if ($action === 'request' || $action === 'resend') {
         ], 'Identity verified successfully. Please set your new password.');
     }
 
+    if ($flow === 'register') {
+        // For new account registration, let session.php?action=register create the persisted user
+        // and authenticate the session atomically so duplicate/failed registrations never bypass login.
+        Response::success([
+            'verified'    => true,
+            'flow'        => 'register',
+            'reset_token' => $res['reset_token'] ?? null
+        ], 'Identity verified successfully. Finalizing registration.');
+    }
+
     // Auto-authenticate verified user session (e.g. for registration)
     session_regenerate_id(true);
     $_SESSION['user_id']   = 'USR-' . strtoupper(substr(md5($email), 0, 6));

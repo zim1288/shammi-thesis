@@ -1,30 +1,35 @@
 <?php
 namespace App\Repositories;
 
+require_once __DIR__ . '/../Core/MongoConnection.php';
+
+use App\Core\MongoConnection;
+
 /**
  * Repository: OTP Lifecycle, Rate Limiting & Verification Store
  * ESP32 Home Patient Monitoring System
  *
- * Implements:
- * - 30-Minute strict expiration lifecycle
- * - Automatic superseding / invalidation of previous OTPs
- * - 2-Minute (120s) rate-limiting calculation
- * - Thread-safe atomic updates with LOCK_EX
+ * Persists OTP sessions and password-reset tokens in MongoDB Atlas
+ * (with local JSON fallback) so verification flows remain reliable
+ * across Render server restarts and spin-downs.
  */
 class OtpRepository {
+    private MongoConnection $db;
+    private string $collection = 'active_otps';
     private string $filePath;
     public const VALIDITY_WINDOW_SECONDS = 1800; // 30 minutes
     public const RESEND_COOLDOWN_SECONDS = 120;  // 2 minutes
 
     public function __construct() {
+        $this->db = MongoConnection::getInstance();
         $this->filePath = __DIR__ . '/../../data_store/active_otps.json';
-        if (!file_exists($this->filePath)) {
+        if (!$this->db->isConnected() && !file_exists($this->filePath)) {
             $this->saveStore([]);
         }
     }
 
     /**
-     * Retrieve all active OTP sessions
+     * Retrieve all active OTP sessions (JSON fallback)
      */
     public function getStore(): array {
         if (!file_exists($this->filePath)) {
@@ -51,9 +56,24 @@ class OtpRepository {
      */
     public function findByEmail(string $email): ?array {
         $cleanEmail = strtolower(trim($email));
+        if (empty($cleanEmail)) {
+            return null;
+        }
+
+        if ($this->db->isConnected()) {
+            try {
+                $found = $this->db->findOne($this->collection, ['email' => $cleanEmail]);
+                if ($found) {
+                    return $found;
+                }
+            } catch (\Throwable $e) {
+                error_log("OTP Mongo find warning: " . $e->getMessage());
+            }
+        }
+
         $store = $this->getStore();
         foreach ($store as $entry) {
-            if (strcasecmp($entry['email'], $cleanEmail) === 0) {
+            if (strcasecmp($entry['email'] ?? '', $cleanEmail) === 0) {
                 return $entry;
             }
         }
@@ -61,25 +81,49 @@ class OtpRepository {
     }
 
     /**
+     * Persist or update an OTP entry by email in MongoDB & local JSON fallback
+     */
+    private function upsertByEmail(string $cleanEmail, array $record): void {
+        if ($this->db->isConnected()) {
+            try {
+                $existing = $this->db->findOne($this->collection, ['email' => $cleanEmail]);
+                if ($existing) {
+                    $this->db->update($this->collection, ['email' => $cleanEmail], $record);
+                } else {
+                    $this->db->insert($this->collection, $record);
+                }
+                return;
+            } catch (\Throwable $e) {
+                error_log("OTP Mongo upsert warning: " . $e->getMessage());
+            }
+        }
+
+        $store = $this->getStore();
+        $foundIndex = -1;
+        foreach ($store as $idx => $entry) {
+            if (strcasecmp($entry['email'] ?? '', $cleanEmail) === 0) {
+                $foundIndex = $idx;
+                break;
+            }
+        }
+
+        if ($foundIndex >= 0) {
+            $store[$foundIndex] = array_merge($store[$foundIndex], $record);
+        } else {
+            $store[] = $record;
+        }
+        $this->saveStore($store);
+    }
+
+    /**
      * Request or Resend OTP
-     * 
+     *
      * @return array [success => bool, status => string, error => ?string, code => ?string, wait_seconds => int, expires_in => int]
      */
     public function requestOrResend(string $email, bool $isExplicitResend = false): array {
         $cleanEmail = strtolower(trim($email));
-        $store = $this->getStore();
         $now = time();
-
-        $existing = null;
-        $existingIndex = -1;
-
-        foreach ($store as $idx => $entry) {
-            if (strcasecmp($entry['email'], $cleanEmail) === 0) {
-                $existing = $entry;
-                $existingIndex = $idx;
-                break;
-            }
-        }
+        $existing = $this->findByEmail($cleanEmail);
 
         // 1. Rate-Limit Check: 2-minute cooldown between dispatches
         if ($existing && !empty($existing['last_sent_at'])) {
@@ -114,21 +158,17 @@ class OtpRepository {
         // 3. Generate fresh 4-digit code and mark 30-minute window
         $newCode = str_pad((string)random_int(1000, 9999), 4, '0', STR_PAD_LEFT);
         $otpRecord = [
-            'email'        => $cleanEmail,
-            'code'         => $newCode,
-            'created_at'   => $now,
-            'last_sent_at' => $now,
-            'expires_at'   => $now + self::VALIDITY_WINDOW_SECONDS,
-            'status'       => 'active'
+            'email'                  => $cleanEmail,
+            'code'                   => $newCode,
+            'created_at'             => $now,
+            'last_sent_at'           => $now,
+            'expires_at'             => $now + self::VALIDITY_WINDOW_SECONDS,
+            'status'                 => 'active',
+            'reset_token'            => null,
+            'reset_token_expires_at' => null
         ];
 
-        if ($existingIndex >= 0) {
-            $store[$existingIndex] = $otpRecord;
-        } else {
-            $store[] = $otpRecord;
-        }
-
-        $this->saveStore($store);
+        $this->upsertByEmail($cleanEmail, $otpRecord);
 
         return [
             'success'       => true,
@@ -142,25 +182,14 @@ class OtpRepository {
 
     /**
      * Verify an entered OTP
-     * 
+     *
      * @return array [success => bool, error => ?string, http_code => int]
      */
     public function verify(string $email, string $enteredCode): array {
         $cleanEmail = strtolower(trim($email));
         $cleanCode = trim($enteredCode);
-        $store = $this->getStore();
         $now = time();
-
-        $matched = null;
-        $matchedIndex = -1;
-
-        foreach ($store as $idx => $entry) {
-            if (strcasecmp($entry['email'], $cleanEmail) === 0) {
-                $matched = $entry;
-                $matchedIndex = $idx;
-                break;
-            }
-        }
+        $matched = $this->findByEmail($cleanEmail);
 
         if (!$matched) {
             return [
@@ -186,9 +215,8 @@ class OtpRepository {
             ];
         }
 
-        if ($now > (int)$matched['expires_at']) {
-            $store[$matchedIndex]['status'] = 'expired';
-            $this->saveStore($store);
+        if ($now > (int)($matched['expires_at'] ?? 0)) {
+            $this->upsertByEmail($cleanEmail, ['status' => 'expired']);
             return [
                 'success'   => false,
                 'error'     => 'The verification code has expired (30-minute validity limit). Please request a new code.',
@@ -197,7 +225,7 @@ class OtpRepository {
             ];
         }
 
-        if ($matched['code'] !== $cleanCode) {
+        if (($matched['code'] ?? '') !== $cleanCode) {
             return [
                 'success'   => false,
                 'error'     => 'Incorrect verification code. Please check your email and try again.',
@@ -207,11 +235,12 @@ class OtpRepository {
 
         // Success: Mark used and issue single-use reset token (valid for 15 minutes)
         $resetToken = bin2hex(random_bytes(24));
-        $store[$matchedIndex]['status'] = 'used';
-        $store[$matchedIndex]['verified_at'] = $now;
-        $store[$matchedIndex]['reset_token'] = $resetToken;
-        $store[$matchedIndex]['reset_token_expires_at'] = $now + 900; // 15 mins
-        $this->saveStore($store);
+        $this->upsertByEmail($cleanEmail, [
+            'status'                 => 'used',
+            'verified_at'            => $now,
+            'reset_token'            => $resetToken,
+            'reset_token_expires_at' => $now + 900 // 15 mins
+        ]);
 
         return [
             'success'     => true,
@@ -231,13 +260,9 @@ class OtpRepository {
         }
 
         $now = time();
-        $store = $this->getStore();
-        foreach ($store as $entry) {
-            if (strcasecmp($entry['email'] ?? '', $cleanEmail) === 0) {
-                if (!empty($entry['reset_token']) && hash_equals($entry['reset_token'], $cleanToken)) {
-                    return !empty($entry['reset_token_expires_at']) && $now <= (int)$entry['reset_token_expires_at'];
-                }
-            }
+        $entry = $this->findByEmail($cleanEmail);
+        if ($entry && !empty($entry['reset_token']) && hash_equals($entry['reset_token'], $cleanToken)) {
+            return !empty($entry['reset_token_expires_at']) && $now <= (int)$entry['reset_token_expires_at'];
         }
         return false;
     }
@@ -247,20 +272,15 @@ class OtpRepository {
      */
     public function invalidateResetToken(string $email): bool {
         $cleanEmail = strtolower(trim($email));
-        $store = $this->getStore();
-        $updated = false;
-
-        foreach ($store as &$entry) {
-            if (strcasecmp($entry['email'] ?? '', $cleanEmail) === 0) {
-                unset($entry['reset_token'], $entry['reset_token_expires_at']);
-                $updated = true;
-            }
+        $existing = $this->findByEmail($cleanEmail);
+        if (!$existing) {
+            return false;
         }
-        unset($entry);
 
-        if ($updated) {
-            return $this->saveStore($store);
-        }
-        return false;
+        $this->upsertByEmail($cleanEmail, [
+            'reset_token'            => null,
+            'reset_token_expires_at' => null
+        ]);
+        return true;
     }
 }

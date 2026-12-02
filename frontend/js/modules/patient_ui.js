@@ -48,13 +48,13 @@
                 <div class="avatar-badge">${initials}</div>
                 <div>
                   <h3 class="patient-name-text">${this.escapeHtml(p.full_name)}</h3>
-                  <div class="patient-sub-meta">${p.age} Yrs • ${p.gender} • #${p.patient_code}</div>
+                  <div class="patient-sub-meta">${this.escapeHtml(p.age)} Yrs • ${this.escapeHtml(p.gender)} • #${this.escapeHtml(p.patient_code)}</div>
                 </div>
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <span class="risk-tag ${tagClass}">
                   <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block"></span>
-                  ${p.risk_status}
+                  ${this.escapeHtml(p.risk_status)}
                 </span>
                 <button type="button" class="btn-delete-patient" 
                   data-id="${encodeURIComponent(p.id)}" 
@@ -130,19 +130,19 @@
           <td>
             <span class="risk-tag ${tagClass}">
               <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block"></span>
-              ${p.risk_status}
+              ${this.escapeHtml(p.risk_status)}
             </span>
           </td>
           <td>
             <div style="font-weight:700; color:#fff;">${this.escapeHtml(p.full_name)}</div>
-            <div style="font-size:11px; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">#${p.patient_code} • ${p.age} Yrs (${p.gender})</div>
+            <div style="font-size:11px; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">#${this.escapeHtml(p.patient_code)} • ${this.escapeHtml(p.age)} Yrs (${this.escapeHtml(p.gender)})</div>
           </td>
           <td>
             <div style="color:#e0e7ff; font-weight:500;">${this.escapeHtml(p.ward_origin)}</div>
             <div style="font-size:11px; color:var(--text-dim);">Post-acute Decongested</div>
           </td>
           <td style="font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--text-muted);">
-            ${p.discharge_date}
+            ${this.escapeHtml(p.discharge_date)}
           </td>
           <td>
             <div style="display:flex; align-items:center; gap:8px; font-family:'JetBrains Mono',monospace; font-size:12px;">

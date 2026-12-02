@@ -62,10 +62,12 @@ class UserRepository {
                 ]
             ];
 
-            foreach ($defaultUsers as $u) {
-                try {
-                    $this->db->insert($this->collection, $u);
-                } catch (\Throwable $e) {}
+            if ($this->db->isConnected()) {
+                foreach ($defaultUsers as $u) {
+                    try {
+                        $this->db->insert($this->collection, $u);
+                    } catch (\Throwable $e) {}
+                }
             }
             $this->writeJson($defaultUsers);
         }
@@ -179,16 +181,27 @@ class UserRepository {
         ];
 
         // 1. Save to MongoDB Atlas (Persistent across Render restarts)
-        try {
-            $this->db->insert($this->collection, $newUser);
-        } catch (\Throwable $e) {
-            error_log("Failed to insert user into MongoDB: " . $e->getMessage());
+        if ($this->db->isConnected()) {
+            try {
+                $this->db->insert($this->collection, $newUser);
+            } catch (\Throwable $e) {
+                error_log("Failed to insert user into MongoDB: " . $e->getMessage());
+            }
         }
 
-        // 2. Sync to local JSON backup
+        // 2. Sync to local JSON backup (in fallback mode insert() skips Mongo and writes directly, so avoid duplicating)
         $localUsers = $this->readJson();
-        $localUsers[] = $newUser;
-        $this->writeJson($localUsers);
+        $existsLocally = false;
+        foreach ($localUsers as $lu) {
+            if (!empty($lu['email']) && strcasecmp($lu['email'], $cleanEmail) === 0) {
+                $existsLocally = true;
+                break;
+            }
+        }
+        if (!$existsLocally) {
+            $localUsers[] = $newUser;
+            $this->writeJson($localUsers);
+        }
 
         return $newUser;
     }
@@ -242,13 +255,24 @@ class UserRepository {
             'updated_at'    => $updatedAt
         ];
 
-        try {
-            $this->db->insert($this->collection, $newUser);
-        } catch (\Throwable $e) {}
+        if ($this->db->isConnected()) {
+            try {
+                $this->db->insert($this->collection, $newUser);
+            } catch (\Throwable $e) {}
+        }
 
         $localUsers = $this->readJson();
-        $localUsers[] = $newUser;
-        $this->writeJson($localUsers);
+        $existsLocally = false;
+        foreach ($localUsers as $lu) {
+            if (!empty($lu['email']) && strcasecmp($lu['email'], $cleanEmail) === 0) {
+                $existsLocally = true;
+                break;
+            }
+        }
+        if (!$existsLocally) {
+            $localUsers[] = $newUser;
+            $this->writeJson($localUsers);
+        }
 
         return true;
     }

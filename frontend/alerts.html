@@ -85,13 +85,25 @@
 
   </div>
 
-  <script src="js/config.js"></script>
+  <script src="js/config.js?v=20261203_01"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
+      const urlParams = new URLSearchParams(window.location.search);
+      const patientId = urlParams.get('patient_id') || sessionStorage.getItem('active_patient_id') || (window.APP_CONFIG ? window.APP_CONFIG.defaultPatientId : '') || '';
       const container = document.getElementById('alertsContainer');
       const btnActive = document.getElementById('filterActiveBtn');
       const btnAll = document.getElementById('filterAllBtn');
       let currentActiveOnly = 1;
+
+      function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      }
 
       btnActive.addEventListener('click', () => {
         currentActiveOnly = 1;
@@ -109,7 +121,9 @@
 
       async function loadAlerts() {
         try {
-          const res = await fetch(`${APP_CONFIG.api.alertsList}?patient_id=${APP_CONFIG.defaultPatientId}&active_only=${currentActiveOnly}`);
+          const res = await fetch(`${APP_CONFIG.api.alertsList}?patient_id=${encodeURIComponent(patientId)}&active_only=${currentActiveOnly}`, {
+            credentials: 'same-origin'
+          });
           if (res.ok) {
             const json = await res.json();
             if (json.success && json.data.alerts) {
@@ -127,47 +141,83 @@
           return;
         }
 
-        container.innerHTML = alerts.map(a => `
-          <div class="alert-item ${a.severity}">
+        container.innerHTML = alerts.map(a => {
+          const sev = String(a.severity || 'info');
+          const sevColor = sev === 'critical' ? '#f87171' : (sev === 'warning' ? '#fbbf24' : '#38bdf8');
+          const thresholdVal = a.threshold || a.threshold_value || 'N/A';
+          const actualVal = a.actual || a.actual_value || 'N/A';
+          const ackBy = a.acknowledged_by || a.acknowledged_by_name || 'Staff';
+          const isAck = (a.is_acknowledged === true || a.is_acknowledged == 1);
+
+          return `
+          <div class="alert-item ${escapeHtml(sev)}">
             <div class="alert-title">
-              <span style="color: ${a.severity === 'critical' ? '#f87171' : '#fbbf24'}; font-weight: bold;">
-                ${a.severity.toUpperCase()}: ${a.message}
+              <span style="color: ${sevColor}; font-weight: bold;">
+                ${escapeHtml(sev.toUpperCase())}: ${escapeHtml(a.message)}
               </span>
               <span style="font-size: 11px; font-family: monospace; color: #9ca3af;">
-                ${a.created_at}
+                ${escapeHtml(a.created_at || '')}
               </span>
             </div>
             <div class="alert-desc" style="display:flex; justify-content:space-between; align-items:center; margin-top: 8px;">
               <div>
-                <span>Threshold: <code style="color:#cbd5e1;">${a.threshold_value || 'N/A'}</code></span> • 
-                <span>Observed: <code style="color:#f87171;">${a.actual_value || 'N/A'}</code></span>
+                <span>Threshold: <code style="color:#cbd5e1;">${escapeHtml(thresholdVal)}</code></span> • 
+                <span>Observed: <code style="color:#f87171;">${escapeHtml(actualVal)}</code></span>
               </div>
               <div>
-                ${a.is_acknowledged == 1 
-                  ? `<span style="font-size: 11px; color: #34d399;">✓ Acknowledged (${a.acknowledged_by_name || 'Staff'})</span>`
-                  : `<button onclick="acknowledgeAlert(${a.id})" class="nav-btn primary" style="padding: 4px 10px; font-size: 11px;">Acknowledge</button>`
+                ${isAck
+                  ? `<span style="font-size: 11px; color: #34d399;">✓ Acknowledged (${escapeHtml(ackBy)})</span>`
+                  : `<button type="button" data-alert-id="${escapeHtml(a.id)}" class="nav-btn primary btn-ack-alert" style="padding: 4px 10px; font-size: 11px; cursor: pointer;">Acknowledge</button>`
                 }
               </div>
             </div>
           </div>
-        `).join('');
+          `;
+        }).join('');
+
+        container.querySelectorAll('.btn-ack-alert').forEach(btn => {
+          btn.addEventListener('click', () => acknowledgeAlert(btn.dataset.alertId, btn));
+        });
       }
 
-      window.acknowledgeAlert = async function(id) {
+      async function acknowledgeAlert(id, btnEl) {
+        if (!id) return;
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = 'Acknowledging...';
+        }
         try {
+          const csrfRes = await fetch(APP_CONFIG.api.csrf, { cache: 'no-store', credentials: 'same-origin' });
+          const csrfJson = csrfRes.ok ? await csrfRes.json() : null;
+          const csrfToken = csrfJson?.data?.csrf_token || '';
+
           const res = await fetch(APP_CONFIG.api.alertAcknowledge, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ alert_id: id })
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': csrfToken
+            },
+            body: JSON.stringify({ alert_id: id, csrf_token: csrfToken })
           });
           const json = await res.json();
           if (json.success) {
             loadAlerts();
+          } else {
+            alert(json.message || 'Failed to acknowledge alert.');
+            if (btnEl) {
+              btnEl.disabled = false;
+              btnEl.textContent = 'Acknowledge';
+            }
           }
         } catch (e) {
           console.error(e);
+          if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Acknowledge';
+          }
         }
-      };
+      }
 
       loadAlerts();
     });

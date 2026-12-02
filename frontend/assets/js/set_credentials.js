@@ -35,9 +35,19 @@ document.addEventListener('DOMContentLoaded', () => {
     return;
   }
 
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
   // Display user email in card subtitle
   if (cardSubtitle) {
-    cardSubtitle.innerHTML = `Enter and reconfirm your new clinical access credentials for <strong style="color:#e0e7ff;">${userEmail}</strong>.`;
+    cardSubtitle.innerHTML = `Enter and reconfirm your new clinical access credentials for <strong style="color:#e0e7ff;">${escapeHtml(userEmail)}</strong>.`;
   }
 
   // ---------------------------------------------------------------------------
@@ -192,8 +202,8 @@ document.addEventListener('DOMContentLoaded', () => {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
 
-      const pass = (newPassword ? newPassword.value : '').trim();
-      const conf = (confirmPassword ? confirmPassword.value : '').trim();
+      const pass = newPassword ? newPassword.value : '';
+      const conf = confirmPassword ? confirmPassword.value : '';
 
       if (resetErrorMsg) {
         resetErrorMsg.style.display = 'none';

@@ -23,7 +23,10 @@ if ($method !== 'POST') {
     Response::error('Only POST requests are allowed for database reset operations.', 405);
 }
 
-// CSRF check for browser-originated requests
+// Require authenticated clinician session and CSRF verification for destructive operations
+if (empty($_SESSION['user_id'])) {
+    Response::error('Authentication required. Please log in to perform database reset operations.', 401);
+}
 Security::enforceCsrf($request);
 
 $db = MongoConnection::getInstance();

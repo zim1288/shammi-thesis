@@ -73,7 +73,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Patient Profile Metadata
     const headerPatientTag = document.getElementById('headerPatientTag');
     if (headerPatientTag && patient.full_name) {
-      headerPatientTag.innerHTML = `<span>PATIENT: <strong>${patient.full_name.toUpperCase()} (${patient.patient_code || patient.id})</strong></span> <span>•</span> <span>ORIGIN: <strong>${(patient.ward_origin || 'ICU Step-Down').toUpperCase()}</strong></span>`;
+      headerPatientTag.innerHTML = `<span>PATIENT: <strong>${escapeHtml(patient.full_name.toUpperCase())} (${escapeHtml(patient.patient_code || patient.id)})</strong></span> <span>•</span> <span>ORIGIN: <strong>${escapeHtml((patient.ward_origin || 'ICU Step-Down').toUpperCase())}</strong></span>`;
     }
     const profileName = document.getElementById('profilePatientName');
     if (profileName && patient.full_name) profileName.innerText = patient.full_name;
@@ -121,22 +121,38 @@ document.addEventListener('DOMContentLoaded', () => {
     const tempCeilEl = document.getElementById('thresholdTempCeil');
     if (tempCeilEl && thresh.temp_max) tempCeilEl.innerText = `Max ${thresh.temp_max} °C`;
 
-    // A. Separate Heart Rates
-    if (vitals.ecg_heart_rate !== null && vitals.ecg_heart_rate !== undefined) {
-      elEcgHr.innerText = vitals.ecg_heart_rate;
-    }
-    if (vitals.max30102_pulse_rate !== null && vitals.max30102_pulse_rate !== undefined) {
-      elMax30102Pr.innerText = vitals.max30102_pulse_rate;
+    const isOnline = (device.status === 'online');
+
+    // A. Separate Heart Rates (Show '--' when machine is offline or reading is invalid <= 0)
+    const ecgHrVal = Number(vitals.ecg_heart_rate);
+    if (isOnline && vitals.ecg_heart_rate !== null && vitals.ecg_heart_rate !== undefined && Number.isFinite(ecgHrVal) && ecgHrVal > 0) {
+      elEcgHr.innerText = ecgHrVal;
+    } else {
+      elEcgHr.innerText = '--';
     }
 
-    // B. SpO2 and Temperature
-    if (vitals.spo2 !== null && vitals.spo2 !== undefined) {
-      elSpo2.innerText = parseFloat(vitals.spo2).toFixed(0);
+    const ppgPrVal = Number(vitals.max30102_pulse_rate);
+    if (isOnline && vitals.max30102_pulse_rate !== null && vitals.max30102_pulse_rate !== undefined && Number.isFinite(ppgPrVal) && ppgPrVal > 0) {
+      elMax30102Pr.innerText = ppgPrVal;
+    } else {
+      elMax30102Pr.innerText = '--';
     }
-    if (vitals.ir_temperature !== null && vitals.ir_temperature !== undefined) {
-      const c = parseFloat(vitals.ir_temperature);
-      elTemp.innerText = c.toFixed(1);
-      elTempF.innerText = ((c * 9/5) + 32).toFixed(1) + ' °F';
+
+    // B. SpO2 and Temperature (Show '--' when machine is offline or reading is invalid <= 0)
+    const spo2Val = parseFloat(vitals.spo2);
+    if (isOnline && vitals.spo2 !== null && vitals.spo2 !== undefined && Number.isFinite(spo2Val) && spo2Val > 0) {
+      elSpo2.innerText = spo2Val.toFixed(0);
+    } else {
+      elSpo2.innerText = '--';
+    }
+
+    const tempVal = parseFloat(vitals.ir_temperature);
+    if (isOnline && vitals.ir_temperature !== null && vitals.ir_temperature !== undefined && Number.isFinite(tempVal) && tempVal > 0) {
+      elTemp.innerText = tempVal.toFixed(1);
+      elTempF.innerText = ((tempVal * 9/5) + 32).toFixed(1) + ' °F';
+    } else {
+      elTemp.innerText = '--';
+      elTempF.innerText = '-- °F';
     }
 
     // C. Manual Blood Pressure (Separated from automated vitals)
@@ -148,13 +164,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // D. Device Connection Status
-    const isOnline = (device.status === 'online');
     elDeviceStatus.className = 'status-badge ' + (isOnline ? 'status-online' : 'status-offline');
     elDeviceStatus.innerHTML = isOnline 
       ? '<span style="width:7px;height:7px;border-radius:50%;background:#34d399;display:inline-block"></span> ESP32 ONLINE'
       : '<span style="width:7px;height:7px;border-radius:50%;background:#f87171;display:inline-block"></span> ESP32 OFFLINE';
 
-    elDeviceMeta.innerText = `ID: ${device.device_uid || 'ESP32-NODE-01'} | RSSI: ${device.wifi_rssi || -64} dBm | Batt: ${device.battery_level || 92}%`;
+    const rssiDisplay = (device.wifi_rssi !== null && device.wifi_rssi !== undefined) ? `${device.wifi_rssi} dBm` : '--';
+    const battDisplay = (device.battery_level !== null && device.battery_level !== undefined) ? `${device.battery_level}%` : '--';
+    elDeviceMeta.innerText = `ID: ${device.device_uid || 'ESP32-NODE-01'} | RSSI: ${rssiDisplay} | Batt: ${battDisplay}`;
 
     // E. Sensor Contact & Validity Flags
     const leadNormal = (vitals.ecg_lead_status === 'normal');
@@ -433,7 +450,7 @@ document.addEventListener('DOMContentLoaded', () => {
     toast.style.alignItems = 'center';
     toast.style.gap = '10px';
     toast.style.transition = 'all 0.3s ease';
-    toast.innerHTML = `<i class="ri-checkbox-circle-fill" style="font-size: 18px;"></i> <span>${msg}</span>`;
+    toast.innerHTML = `<i class="ri-checkbox-circle-fill" style="font-size: 18px;"></i> <span>${escapeHtml(msg)}</span>`;
 
     document.body.appendChild(toast);
     setTimeout(() => {

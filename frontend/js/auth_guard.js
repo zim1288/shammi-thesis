@@ -26,7 +26,20 @@
     return;
   }
 
-  // 2. DOM Ready Setup: Populate Clinician Profile badge & Wire Logout
+  // 2. Verify server-side PHP session is still active (handles Render container restarts cleanly)
+  fetch('../api/auth/session.php?action=check', { cache: 'no-store', credentials: 'same-origin' })
+    .then(res => res.ok ? res.json() : null)
+    .then(json => {
+      if (json && json.success && json.data && json.data.authenticated === false) {
+        sessionStorage.removeItem('auth_user');
+        window.location.replace('auth.html');
+      }
+    })
+    .catch(() => {
+      // Ignore transient network failures
+    });
+
+  // 3. DOM Ready Setup: Populate Clinician Profile badge & Wire Logout
   document.addEventListener('DOMContentLoaded', () => {
     let currentUser = null;
     try {

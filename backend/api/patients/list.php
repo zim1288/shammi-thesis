@@ -126,7 +126,7 @@ foreach ($allPatients as $p) {
         ],
         'latest_vitals'       => $latestVitals,
         'risk_status'         => $risk,
-        'active_alerts'       => $alertRepo->countActive($patientId)
+        'active_alerts'       => ($alertRepo->countActive($p['patient_code'] ?? $patientId) ?: $alertRepo->countActive($patientId))
     ];
 
     // Filter checks

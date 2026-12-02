@@ -180,6 +180,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btnConfirmDelete.innerHTML = '<i class="ri-loader-4-line" style="animation:spin 1s linear infinite;"></i> Removing...';
 
       try {
+        currentCsrfToken = await window.PatientApi.getCsrfToken();
         const json = await window.PatientApi.deletePatient(targetId, currentCsrfToken);
         if (json.success) {
           closeDeleteModal();

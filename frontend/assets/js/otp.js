@@ -46,10 +46,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const timers = [];
   let cooldownInterval = null;
 
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
   // Update UI Subtitle without revealing the passcode
   function updateSubtitle(statusNote) {
     let noteHtml = statusNote || 'Please check your inbox. The code remains valid for 30 minutes.';
-    subtitle.innerHTML = `A 4-digit verification code has been dispatched to<br><strong style="color:#e0e7ff;">${userEmail}</strong><br><span style="color:#94a3b8;font-size:11px;display:inline-block;margin-top:4px;">${noteHtml}</span>`;
+    subtitle.innerHTML = `A 4-digit verification code has been dispatched to<br><strong style="color:#e0e7ff;">${escapeHtml(userEmail)}</strong><br><span style="color:#94a3b8;font-size:11px;display:inline-block;margin-top:4px;">${noteHtml}</span>`;
   }
   updateSubtitle();
 
@@ -332,18 +342,59 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const json = await res.json();
 
-        timers.push(setTimeout(() => {
-          if (res.ok && json.success) {
-            if (userAction === 'forgot_password' || json.data?.flow === 'forgot_password') {
+        if (res.ok && json.success) {
+          if (userAction === 'forgot_password' || json.data?.flow === 'forgot_password') {
+            timers.push(setTimeout(() => {
               const resetToken = json.data?.reset_token || '';
               handleForgotPasswordRedirect(resetToken);
-            } else {
-              handleSuccess(json.data?.user);
-            }
-          } else {
-            handleError(json.message || 'Incorrect verification code. Please try again.');
+            }, duration + 100));
+            return;
           }
-        }, duration + 100));
+
+          // For registration, await persisting the user in MongoDB BEFORE granting access/redirecting
+          let registeredUser = json.data?.user || null;
+          const pending = sessionStorage.getItem('pending_registration');
+          if (pending) {
+            try {
+              const parsed = JSON.parse(pending);
+              const regRes = await fetch('../api/auth/session.php', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'register',
+                  name: parsed.name || userName,
+                  email: parsed.email || userEmail,
+                  password: parsed.password || ''
+                })
+              });
+              const regData = await regRes.json();
+              if (!regRes.ok || !regData || !(regData.success || regData.ok)) {
+                timers.push(setTimeout(() => {
+                  handleError(regData?.message || 'Registration failed. This email may already be registered.');
+                }, duration + 100));
+                return;
+              }
+              if (regData.data?.user) {
+                registeredUser = regData.data.user;
+              }
+              sessionStorage.removeItem('pending_registration');
+            } catch (regErr) {
+              timers.push(setTimeout(() => {
+                handleError('Failed to save your new account. Please try again.');
+              }, duration + 100));
+              return;
+            }
+          }
+
+          timers.push(setTimeout(() => {
+            handleSuccess(registeredUser);
+          }, duration + 100));
+        } else {
+          timers.push(setTimeout(() => {
+            handleError(json.message || 'Incorrect verification code. Please try again.');
+          }, duration + 100));
+        }
 
       } catch (err) {
         timers.push(setTimeout(() => {
@@ -362,7 +413,7 @@ document.addEventListener('DOMContentLoaded', () => {
     successWrap.classList.add('active');
 
     title.textContent = 'Code Verified!';
-    subtitle.innerHTML = `Identity verified for <strong style="color:#e0e7ff;">${userEmail}</strong>.<br>Redirecting to set your new password…`;
+    subtitle.innerHTML = `Identity verified for <strong style="color:#e0e7ff;">${escapeHtml(userEmail)}</strong>.<br>Redirecting to set your new password…`;
     if (resendBtn) resendBtn.style.display = 'none';
 
     // Clear cooldown state
@@ -407,29 +458,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Clear cooldown state
     sessionStorage.removeItem(COOLDOWN_KEY);
-
-    // If this was a new registration, persist user in backend data_store
-    const pending = sessionStorage.getItem('pending_registration');
-    if (pending) {
-      try {
-        const parsed = JSON.parse(pending);
-        fetch('../api/auth/session.php', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'register',
-            name: parsed.name || userName,
-            email: parsed.email || userEmail,
-            password: parsed.password || 'Doctor@2026!'
-          })
-        }).then(r => r.json()).then(data => {
-          if (data && data.ok && data.data?.user) {
-            sessionStorage.setItem('auth_user', JSON.stringify(data.data.user));
-          }
-          sessionStorage.removeItem('pending_registration');
-        }).catch(err => console.warn('Registration sync note:', err));
-      } catch (e) {}
-    }
 
     // Redirect to Central Doctor Dashboard after celebration
     timers.push(setTimeout(() => {
