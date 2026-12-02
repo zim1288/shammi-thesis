@@ -32,6 +32,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const elActiveAlerts   = document.getElementById('badgeActiveAlerts');
   const elCommMode       = document.getElementById('commModeBadge');
   const btnPauseEcg      = document.getElementById('btnPauseEcg');
+  const patientManualLogTableBody = document.getElementById('patientManualLogTableBody');
+  const patientManualLogSubtitle  = document.getElementById('patientManualLogSubtitle');
 
   let lastTimestampSec = 0;
   let updateIntervalTimer = null;
@@ -379,9 +381,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   // 9. PATIENT MANUAL CLINICAL LOGS (Audit History Table)
   // =========================================================================
-  const patientManualLogTableBody = document.getElementById('patientManualLogTableBody');
-  const patientManualLogSubtitle  = document.getElementById('patientManualLogSubtitle');
-
   async function loadPatientManualLogs() {
     if (!patientManualLogTableBody) return;
     const requestedPatientId = currentPatientId;
