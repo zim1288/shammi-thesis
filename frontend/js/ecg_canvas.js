@@ -80,21 +80,19 @@ class ECGWaveformRenderer {
     if (numeric.length === 0) return;
 
     // Raw 12-bit ESP32 ADC samples (e.g. 0..4095): center around batch mean,
-    // attenuate 50/60 Hz mains hum with a two-pass [0.25, 0.5, 0.25] filter, and auto-scale
+    // apply single gentle [0.25, 0.5, 0.25] pass to reduce 50/60 Hz hum without blunting R-peaks
     const isRawAdc = maxAbs > 10;
     const mean = isRawAdc ? (sum / numeric.length) : 0;
     let processed = numeric.map(n => n - mean);
 
-    if (isRawAdc && processed.length >= 5) {
-      for (let pass = 0; pass < 2; pass++) {
-        const next = new Array(processed.length);
-        next[0] = processed[0];
-        next[processed.length - 1] = processed[processed.length - 1];
-        for (let i = 1; i < processed.length - 1; i++) {
-          next[i] = 0.25 * processed[i - 1] + 0.5 * processed[i] + 0.25 * processed[i + 1];
-        }
-        processed = next;
+    if (isRawAdc && processed.length >= 3) {
+      const smoothed = new Array(processed.length);
+      smoothed[0] = processed[0];
+      smoothed[processed.length - 1] = processed[processed.length - 1];
+      for (let i = 1; i < processed.length - 1; i++) {
+        smoothed[i] = 0.25 * processed[i - 1] + 0.5 * processed[i] + 0.25 * processed[i + 1];
       }
+      processed = smoothed;
     }
 
     let maxDev = 0;
@@ -108,8 +106,8 @@ class ECGWaveformRenderer {
       maxDev = maxAbs;
     }
 
-    // Minimum ADC denominator (400) keeps flat/quiet baseline noise small instead of amplifying it
-    const adcScale = isRawAdc ? Math.max(400, maxDev * 1.1) : (maxAbs > 1.15 ? maxDev : 1.0);
+    // Minimum ADC denominator (80) keeps flatline noise small while letting real 60-400 ADC heartbeats show clearly
+    const adcScale = isRawAdc ? Math.max(80, maxDev * 1.15) : (maxAbs > 1.15 ? maxDev : 1.0);
 
     for (let i = 0; i < processed.length; i++) {
       if (this.sampleQueue.length >= this.maxQueueSize) {
