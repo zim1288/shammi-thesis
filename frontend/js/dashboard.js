@@ -36,6 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let lastTimestampSec = 0;
   let updateIntervalTimer = null;
   let currentPatientData = null;
+  let manualLogsLoadedFor = null;
 
   // 2. Pause / Resume Waveform Handler
   if (btnPauseEcg) {
@@ -64,6 +65,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!urlParams.get('patient_id')) {
         window.history.replaceState(null, '', `?patient_id=${encodeURIComponent(patient.id)}`);
       }
+      if (manualLogsLoadedFor !== currentPatientId) {
+        loadPatientManualLogs();
+      }
+    } else if (manualLogsLoadedFor === null) {
+      loadPatientManualLogs();
     }
 
     // Update dynamic CSV link for this patient
@@ -346,16 +352,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function loadPatientManualLogs() {
     if (!patientManualLogTableBody) return;
+    const requestedPatientId = currentPatientId;
     try {
-      const res = await fetch(`${APP_CONFIG.api.manualBpList}?patient_id=${encodeURIComponent(currentPatientId)}&limit=30`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          renderPatientManualLogs(json.data.records || []);
-        }
+      const res = await fetch(`${APP_CONFIG.api.manualBpList}?patient_id=${encodeURIComponent(requestedPatientId)}&limit=30`, {
+        credentials: 'same-origin'
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      if (json && json.success && json.data) {
+        manualLogsLoadedFor = requestedPatientId || '__default__';
+        renderPatientManualLogs(json.data.records || []);
+      } else {
+        throw new Error(json?.message || 'Unable to load manual clinical logs');
       }
     } catch (err) {
       console.error('Failed to load manual clinical logs:', err);
+      patientManualLogTableBody.innerHTML = `
+        <tr>
+          <td colspan="7" style="padding: 20px; text-align: center; color: #f87171;">
+            <i class="ri-error-warning-line"></i> Unable to load manual clinical logs right now. Retrying automatically...
+          </td>
+        </tr>
+      `;
     }
   }
 

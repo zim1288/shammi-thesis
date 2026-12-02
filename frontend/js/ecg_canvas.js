@@ -79,14 +79,28 @@ class ECGWaveformRenderer {
 
     if (numeric.length === 0) return;
 
-    // Raw 12-bit ESP32 ADC samples (e.g. 0..4095): center around batch mean and auto-scale
+    // Raw 12-bit ESP32 ADC samples (e.g. 0..4095): center around batch mean,
+    // attenuate 50/60 Hz mains hum with a two-pass [0.25, 0.5, 0.25] filter, and auto-scale
     const isRawAdc = maxAbs > 10;
     const mean = isRawAdc ? (sum / numeric.length) : 0;
+    let processed = numeric.map(n => n - mean);
+
+    if (isRawAdc && processed.length >= 5) {
+      for (let pass = 0; pass < 2; pass++) {
+        const next = new Array(processed.length);
+        next[0] = processed[0];
+        next[processed.length - 1] = processed[processed.length - 1];
+        for (let i = 1; i < processed.length - 1; i++) {
+          next[i] = 0.25 * processed[i - 1] + 0.5 * processed[i] + 0.25 * processed[i + 1];
+        }
+        processed = next;
+      }
+    }
 
     let maxDev = 0;
     if (isRawAdc) {
-      for (let i = 0; i < numeric.length; i++) {
-        const dev = Math.abs(numeric[i] - mean);
+      for (let i = 0; i < processed.length; i++) {
+        const dev = Math.abs(processed[i]);
         if (dev > maxDev) maxDev = dev;
       }
     } else if (maxAbs > 1.15) {
@@ -97,12 +111,12 @@ class ECGWaveformRenderer {
     // Minimum ADC denominator (400) keeps flat/quiet baseline noise small instead of amplifying it
     const adcScale = isRawAdc ? Math.max(400, maxDev * 1.1) : (maxAbs > 1.15 ? maxDev : 1.0);
 
-    for (let i = 0; i < numeric.length; i++) {
+    for (let i = 0; i < processed.length; i++) {
       if (this.sampleQueue.length >= this.maxQueueSize) {
         // Drop oldest sample to keep live stream fresh without overflowing queue
         this.sampleQueue.shift();
       }
-      const val = (numeric[i] - mean) / adcScale;
+      const val = processed[i] / adcScale;
       this.sampleQueue.push(val);
     }
   }
@@ -175,6 +189,9 @@ class ECGWaveformRenderer {
       let sampleVal;
       if (this.sampleQueue.length > 0) {
         sampleVal = this.sampleQueue.shift();
+      } else if (this.lastRealDataTime > 0 && (Date.now() - this.lastRealDataTime) < 6000) {
+        // Brief gap between live ESP32 polls: hold flat baseline instead of jumping into synthetic beats
+        sampleVal = this.leadDetached ? (Math.random() - 0.5) * 0.06 : 0;
       } else {
         sampleVal = this.getSyntheticSample();
       }

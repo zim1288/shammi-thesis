@@ -17,9 +17,39 @@ class AlertRepository {
     }
 
     public function insertAlert(array $alert): string {
+        $patientId = $alert['patient_id'] ?? '';
+        $alertType = $alert['alert_type'] ?? '';
+        $nowIso    = date('c');
+
+        // Deduplicate: update existing unacknowledged alert of same type for this patient
+        // instead of flooding MongoDB on every 2-second telemetry packet.
+        if (!empty($patientId) && !empty($alertType)) {
+            $existing = $this->db->findOne($this->collection, [
+                'patient_id'      => $patientId,
+                'alert_type'      => $alertType,
+                'is_acknowledged' => false
+            ]);
+
+            if ($existing && !empty($existing['id'])) {
+                $this->db->update(
+                    $this->collection,
+                    ['id' => $existing['id']],
+                    [
+                        'message'    => $alert['message'] ?? ($existing['message'] ?? ''),
+                        'actual'     => $alert['actual'] ?? ($existing['actual'] ?? ''),
+                        'threshold'  => $alert['threshold'] ?? ($existing['threshold'] ?? ''),
+                        'severity'   => $alert['severity'] ?? ($existing['severity'] ?? 'warning'),
+                        'device_uid' => $alert['device_uid'] ?? ($existing['device_uid'] ?? ''),
+                        'created_at' => $nowIso
+                    ]
+                );
+                return (string)$existing['id'];
+            }
+        }
+
         $alert['is_acknowledged'] = false;
         $alert['acknowledged_at'] = null;
-        $alert['created_at']      = date('c');
+        $alert['created_at']      = $nowIso;
         return $this->db->insert($this->collection, $alert);
     }
 
