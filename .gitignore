@@ -27,6 +27,7 @@ backend/data_store/active_otps.json
 # --- Hardware & Firmware Private Configs ---
 firmware/**/config.h
 !firmware/**/config.h.example
+firmware/local_builds/
 *.local.h
 
 # --- Environment & Sensitive Credentials ---
