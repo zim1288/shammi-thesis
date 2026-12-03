@@ -354,14 +354,14 @@
             <span class="diag-label">
               <i class="ri-wifi-line"></i> Radio Signal / RSSI
             </span>
-            <span class="diag-value" style="color: #38bdf8;">-64 dBm (Good)</span>
+            <span id="valWifiRssi" class="diag-value" style="color: #38bdf8;">--</span>
           </div>
 
           <div class="diag-row">
             <span class="diag-label">
               <i class="ri-battery-charge-line"></i> Power Bus
             </span>
-            <span class="diag-value" style="color: #f59e0b;">5.0V USB-C Main Bus</span>
+            <span id="valPowerBus" class="diag-value" style="color: #f59e0b;">--</span>
           </div>
         </div>
 
@@ -398,14 +398,14 @@
             <span class="diag-label">
               <i class="ri-temp-hot-line"></i> IR Optical Contact
             </span>
-            <span class="diag-value" style="color: #f59e0b;">● Calibrated OK</span>
+            <span id="statusIrSensor" class="diag-value" style="color: #f59e0b;">--</span>
           </div>
 
           <div class="diag-row">
             <span class="diag-label">
               <i class="ri-contrast-drop-2-line"></i> Signal-to-Noise Ratio
             </span>
-            <span class="diag-value" style="color: #a5b4fc;">98.4% Nominal</span>
+            <span id="valSnrStatus" class="diag-value" style="color: #a5b4fc;">--</span>
           </div>
         </div>
 
@@ -428,21 +428,21 @@
             <span class="diag-label">
               <i class="ri-heart-pulse-line"></i> HR Safe Range
             </span>
-            <span id="thresholdHrRange" class="diag-value" style="color: #10b981;">55 - 105 BPM</span>
+            <span id="thresholdHrRange" class="diag-value" style="color: #10b981;">50 - 120 BPM</span>
           </div>
 
           <div class="diag-row">
             <span class="diag-label">
               <i class="ri-water-percent-line"></i> SpO₂ Critical Floor
             </span>
-            <span id="thresholdSpo2Floor" class="diag-value" style="color: #38bdf8;">Min 94% Saturation</span>
+            <span id="thresholdSpo2Floor" class="diag-value" style="color: #38bdf8;">Min 92% Saturation</span>
           </div>
 
           <div class="diag-row">
             <span class="diag-label">
               <i class="ri-temp-hot-line"></i> Pyrexia Alert Level
             </span>
-            <span id="thresholdTempCeil" class="diag-value" style="color: #f59e0b;">Max 37.8 °C</span>
+            <span id="thresholdTempCeil" class="diag-value" style="color: #f59e0b;">Max 38.5 °C</span>
           </div>
 
           <div class="diag-row">
@@ -641,8 +641,8 @@
 
   <!-- APPLICATION CONTROLLER SCRIPTS -->
   <script src="js/config.js?v=20261112_09"></script>
-  <script src="js/ecg_canvas.js?v=20261203_04"></script>
+  <script src="js/ecg_canvas.js?v=20261203_05"></script>
   <script src="js/manual_bp_modal.js?v=20261112_09"></script>
-  <script src="js/dashboard.js?v=20261203_05"></script>
+  <script src="js/dashboard.js?v=20261203_06"></script>
 </body>
 </html>

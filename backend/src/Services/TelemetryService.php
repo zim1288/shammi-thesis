@@ -32,6 +32,38 @@ class TelemetryService {
         $this->alertRepo   = new AlertRepository();
     }
 
+    /**
+     * Evaluate physiological risk tier strictly from positive (> 0) vital signs.
+     */
+    public static function evaluatePhysiologicalRisk(string $baseRisk, ?array $latestVitals): string {
+        $map = ['critical' => 'Critical', 'caution' => 'Caution', 'warning' => 'Caution'];
+        $risk = $map[strtolower(trim($baseRisk))] ?? 'Normal';
+
+        if (!$latestVitals) {
+            return $risk;
+        }
+
+        $ecgHr = (isset($latestVitals['ecg_heart_rate']) && (int)$latestVitals['ecg_heart_rate'] > 0)
+            ? (int)$latestVitals['ecg_heart_rate']
+            : null;
+        $ppgPr = (isset($latestVitals['max30102_pulse_rate']) && (int)$latestVitals['max30102_pulse_rate'] > 0)
+            ? (int)$latestVitals['max30102_pulse_rate']
+            : null;
+        $hr = $ecgHr ?? $ppgPr;
+
+        $rawSpo2 = $latestVitals['spo2'] ?? null;
+        $spo2 = ($rawSpo2 !== null && (float)$rawSpo2 > 0) ? (float)$rawSpo2 : null;
+
+        if (($spo2 !== null && $spo2 < 93) || ($hr !== null && ($hr > 115 || $hr < 48))) {
+            return 'Critical';
+        }
+        if (($spo2 !== null && $spo2 < 95) || ($hr !== null && ($hr > 100 || $hr < 55))) {
+            return ($risk === 'Critical') ? 'Critical' : 'Caution';
+        }
+
+        return $risk;
+    }
+
     public function getDashboardTelemetry(string $patientId): array {
         // 1. Patient Profile
         $patient = null;
@@ -91,6 +123,12 @@ class TelemetryService {
         $activeAlerts = ($targetCode ? $this->alertRepo->countActive($targetCode) : 0)
             ?: $this->alertRepo->countActive($targetId)
             ?: $this->alertRepo->countActive($patientId);
+
+        // 6. Dynamic Physiological Risk Tier (shared with Patient Roster calculation)
+        $patient['risk_status'] = self::evaluatePhysiologicalRisk(
+            (string)($patient['risk_status'] ?? 'Normal'),
+            $latestVitals
+        );
 
         return [
             'prototype_notice'    => \SYSTEM_NOTICE,

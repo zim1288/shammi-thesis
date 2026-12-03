@@ -49,6 +49,14 @@ if (empty($deviceUid)) {
 $patientRepo = new PatientRepository();
 $deviceRepo  = new DeviceRepository();
 
+// Prevent two active patients from being paired to the exact same hardware Device UID
+$existingPairedPatient = $patientRepo->findByDeviceUid($deviceUid);
+if ($existingPairedPatient) {
+    $pairedName = $existingPairedPatient['full_name'] ?? 'another patient';
+    $pairedCode = $existingPairedPatient['patient_code'] ?? ($existingPairedPatient['id'] ?? '');
+    Response::error("Hardware node '{$deviceUid}' is already paired to {$pairedName} (#{$pairedCode}). Please discharge that patient first or enter a unique Device UID.", 409);
+}
+
 // Generate unique Patient Code (e.g. PT-6241)
 $patientCode = 'PT-' . rand(1000, 9999);
 

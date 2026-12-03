@@ -34,11 +34,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnPauseEcg      = document.getElementById('btnPauseEcg');
   const patientManualLogTableBody = document.getElementById('patientManualLogTableBody');
   const patientManualLogSubtitle  = document.getElementById('patientManualLogSubtitle');
+  const elWifiRssi       = document.getElementById('valWifiRssi');
+  const elPowerBus       = document.getElementById('valPowerBus');
+  const elIrSensor       = document.getElementById('statusIrSensor');
+  const elSnrStatus      = document.getElementById('valSnrStatus');
 
   let lastTimestampSec = 0;
   let updateIntervalTimer = null;
   let currentPatientData = null;
   let manualLogsLoadedFor = null;
+  let isFetchingTelemetry = false;
+  let isPollingEcg = false;
 
   // 2. Pause / Resume Waveform Handler
   if (btnPauseEcg) {
@@ -196,6 +202,61 @@ document.addEventListener('DOMContentLoaded', () => {
       ? '<span style="color:#06b6d4">● Finger Detected</span>'
       : '<span style="color:#f59e0b;font-weight:bold">▲ Finger Removed</span>';
 
+    // E2. Live Hardware & Signal Diagnostics
+    if (elWifiRssi) {
+      const rssiVal = Number(device.wifi_rssi);
+      if (isOnline && device.wifi_rssi !== null && device.wifi_rssi !== undefined && Number.isFinite(rssiVal)) {
+        const quality = rssiVal >= -60 ? '(Excellent)' : (rssiVal >= -75 ? '(Good)' : (rssiVal >= -85 ? '(Fair)' : '(Weak)'));
+        elWifiRssi.innerText = `${rssiVal} dBm ${quality}`;
+        elWifiRssi.style.color = rssiVal >= -75 ? '#34d399' : (rssiVal >= -85 ? '#fbbf24' : '#f87171');
+      } else {
+        elWifiRssi.innerText = isOnline ? '-- dBm' : '-- dBm (Offline)';
+        elWifiRssi.style.color = '#94a3b8';
+      }
+    }
+
+    if (elPowerBus) {
+      const battVal = Number(device.battery_level);
+      if (!isOnline) {
+        elPowerBus.innerText = 'Offline / No Telemetry';
+        elPowerBus.style.color = '#94a3b8';
+      } else if (device.battery_level !== null && device.battery_level !== undefined && Number.isFinite(battVal)) {
+        const battPct = Math.round(battVal);
+        elPowerBus.innerText = battPct >= 95 ? `USB-C / ${battPct}% Charge` : `Battery ${battPct}%`;
+        elPowerBus.style.color = battPct >= 30 ? '#34d399' : (battPct >= 15 ? '#fbbf24' : '#f87171');
+      } else {
+        elPowerBus.innerText = 'USB-C / Regulated Bus';
+        elPowerBus.style.color = '#34d399';
+      }
+    }
+
+    if (elIrSensor) {
+      const irOk = isOnline && vitals.ir_temperature !== null && vitals.ir_temperature !== undefined && Number.isFinite(tempVal) && tempVal > 0;
+      if (irOk) {
+        elIrSensor.innerHTML = '<span style="color:#10b981">● Calibrated OK</span>';
+      } else if (isOnline) {
+        elIrSensor.innerHTML = '<span style="color:#f59e0b">● Standby / No Reading</span>';
+      } else {
+        elIrSensor.innerHTML = '<span style="color:#94a3b8">● Sensor Offline</span>';
+      }
+    }
+
+    if (elSnrStatus) {
+      if (!isOnline) {
+        elSnrStatus.innerText = 'Offline / No Stream';
+        elSnrStatus.style.color = '#94a3b8';
+      } else if (vitals.signal_validity === 'valid' || (leadNormal && fingerPresent)) {
+        elSnrStatus.innerText = 'Nominal (Signal Valid)';
+        elSnrStatus.style.color = '#34d399';
+      } else if (leadNormal || fingerPresent) {
+        elSnrStatus.innerText = 'Degraded (Partial Contact)';
+        elSnrStatus.style.color = '#fbbf24';
+      } else {
+        elSnrStatus.innerText = 'No Contact (Leads/Finger Off)';
+        elSnrStatus.style.color = '#f87171';
+      }
+    }
+
     // F. Active Alerts Count
     const alertCount = data.active_alerts_count || 0;
     elActiveAlerts.innerText = alertCount;
@@ -219,6 +280,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 5. REST API Polling (Guaranteed to work on all cPanel environments)
   async function fetchLatestTelemetry() {
+    if (isFetchingTelemetry) return;
+    isFetchingTelemetry = true;
     try {
       const res = await fetch(`${APP_CONFIG.api.vitalsLatest}?patient_id=${encodeURIComponent(currentPatientId)}`);
       if (res.ok) {
@@ -229,6 +292,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (err) {
       console.warn('Telemetry polling error:', err);
+    } finally {
+      isFetchingTelemetry = false;
     }
   }
 
@@ -237,6 +302,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 6. Fetch Latest Recorded ECG Batches (Continuous Multi-Batch REST Polling)
   async function pollLatestEcgBatch() {
+    if (isPollingEcg) return;
+    isPollingEcg = true;
     try {
       const res = await fetch(`${APP_CONFIG.api.ecgLatest}?patient_id=${encodeURIComponent(currentPatientId)}`);
       if (!res.ok) return;
@@ -279,6 +346,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (e) {
       // Continue drawing buffered waveform
+    } finally {
+      isPollingEcg = false;
     }
   }
 

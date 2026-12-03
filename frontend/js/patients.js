@@ -91,7 +91,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const crit = stats.critical_count ?? 0;
     const warn = stats.caution_count ?? 0;
     if (statRiskTiers) statRiskTiers.innerText = `${crit} Crit • ${warn} Warn`;
-    if (badgeActiveAlerts) badgeActiveAlerts.innerText = crit + warn;
+    if (badgeActiveAlerts) {
+      const totalActiveAlerts = allPatients.reduce((sum, p) => sum + (Number(p.active_alerts) || 0), 0);
+      badgeActiveAlerts.innerText = totalActiveAlerts;
+      badgeActiveAlerts.style.background = totalActiveAlerts > 0 ? '#ef4444' : '#10b981';
+    }
 
     const online = stats.devices_online ?? 0;
     if (statActiveNodes) statActiveNodes.innerText = `${online} / ${total}`;

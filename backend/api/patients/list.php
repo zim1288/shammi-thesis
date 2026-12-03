@@ -30,6 +30,7 @@ $searchQuery = strtolower(trim($request->get('q', '')));
 $allPatients = $patientRepo->getAll([], ['sort' => ['created_at' => -1]]);
 
 $roster = [];
+$onlineDeviceUids = [];
 $stats = [
     'total_monitored'   => count($allPatients),
     'beds_decongested'  => count($allPatients),
@@ -41,6 +42,7 @@ $stats = [
 
 foreach ($allPatients as $p) {
     $patientId = $p['id'] ?? $p['patient_code'];
+    $patientCode = $p['patient_code'] ?? $patientId;
     
     // Assigned hardware device lookup
     $deviceUid = $p['assigned_device_uid'] ?? 'ESP32-NODE-01';
@@ -50,6 +52,11 @@ foreach ($allPatients as $p) {
         'battery_level' => 0,
         'wifi_rssi'     => -99
     ];
+
+    // If hardware device explicitly points to a different patient, this card does not own live link
+    $assignedToOther = !empty($device['assigned_patient_id'])
+        && $device['assigned_patient_id'] !== $patientCode
+        && $device['assigned_patient_id'] !== $patientId;
 
     // Latest vitals snapshot (supports both patient_code and ObjectId)
     $latestVitals = ($vitalsRepo->getLatestByPatient($p['patient_code'] ?? '') ?: $vitalsRepo->getLatestByPatient($patientId)) ?: [
@@ -62,7 +69,7 @@ foreach ($allPatients as $p) {
 
     // Dynamic Online / Offline Detection (Heartbeat or Vitals received within last 45 seconds)
     $lastSignalTime = null;
-    if (!empty($device['last_heartbeat'])) {
+    if (!$assignedToOther && !empty($device['last_heartbeat'])) {
         $t = strtotime($device['last_heartbeat']);
         if ($t) $lastSignalTime = $t;
     }
@@ -85,20 +92,16 @@ foreach ($allPatients as $p) {
     }
 
     $deviceStatus = $isOnline ? 'online' : 'offline';
-    if ($isOnline) {
+    if ($isOnline && !isset($onlineDeviceUids[$deviceUid])) {
+        $onlineDeviceUids[$deviceUid] = true;
         $stats['devices_online']++;
     }
 
-    // Determine physiological risk tier
-    $risk = $p['risk_status'] ?? 'Normal';
-    $hr = $latestVitals['ecg_heart_rate'] ?? 72;
-    $spo2 = $latestVitals['spo2'] ?? 98;
-
-    if ($spo2 !== null && $spo2 < 93 || ($hr !== null && ($hr > 115 || $hr < 48))) {
-        $risk = 'Critical';
-    } elseif ($spo2 !== null && $spo2 < 95 || ($hr !== null && ($hr > 100 || $hr < 55))) {
-        $risk = ($risk === 'Critical') ? 'Critical' : 'Caution';
-    }
+    // Determine physiological risk tier strictly from valid (> 0) vitals
+    $risk = \App\Services\TelemetryService::evaluatePhysiologicalRisk(
+        (string)($p['risk_status'] ?? 'Normal'),
+        $latestVitals
+    );
 
     if ($risk === 'Critical') $stats['critical_count']++;
     elseif ($risk === 'Caution') $stats['caution_count']++;

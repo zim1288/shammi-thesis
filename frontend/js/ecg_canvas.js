@@ -49,6 +49,7 @@ class ECGWaveformRenderer {
     this.lastNormalizedBatch = [];
     this.replayIdx = 0;
     this.isDeviceOnline = true;
+    this.runningAdcScale = 300; // Rolling EMA gain avoids blowing up quiet inter-beat batches
 
     // Synthetic Fallback Waveform State
     this.phase = 0;
@@ -83,17 +84,20 @@ class ECGWaveformRenderer {
     if (numeric.length === 0) return;
 
     // Raw 12-bit ESP32 ADC samples (e.g. 0..4095): center around batch mean,
-    // apply single gentle [0.25, 0.5, 0.25] pass to reduce 50/60 Hz hum without blunting R-peaks
+    // apply 5-point moving average ([1,1,1,1,1]/5) which has exact nulls at 25 Hz & 50 Hz @ 125 SPS
+    // while keeping ~76% of 10 Hz QRS peak energy, then normalize with rolling EMA gain.
     const isRawAdc = maxAbs > 10;
     const mean = isRawAdc ? (sum / numeric.length) : 0;
     let processed = numeric.map(n => n - mean);
 
-    if (isRawAdc && processed.length >= 3) {
+    if (isRawAdc && processed.length >= 5) {
       const smoothed = new Array(processed.length);
       smoothed[0] = processed[0];
+      smoothed[1] = (processed[0] + processed[1] + processed[2]) / 3;
+      smoothed[processed.length - 2] = (processed[processed.length - 3] + processed[processed.length - 2] + processed[processed.length - 1]) / 3;
       smoothed[processed.length - 1] = processed[processed.length - 1];
-      for (let i = 1; i < processed.length - 1; i++) {
-        smoothed[i] = 0.25 * processed[i - 1] + 0.5 * processed[i] + 0.25 * processed[i + 1];
+      for (let i = 2; i < processed.length - 2; i++) {
+        smoothed[i] = (processed[i - 2] + processed[i - 1] + processed[i] + processed[i + 1] + processed[i + 2]) / 5;
       }
       processed = smoothed;
     }
@@ -109,8 +113,19 @@ class ECGWaveformRenderer {
       maxDev = maxAbs;
     }
 
-    // Minimum ADC denominator (80) keeps flatline noise small while letting real 60-400 ADC heartbeats show clearly
-    const adcScale = isRawAdc ? Math.max(80, maxDev * 1.15) : (maxAbs > 1.15 ? maxDev : 1.0);
+    let adcScale = 1.0;
+    if (isRawAdc) {
+      // Floor of 180 keeps baseline hum small; EMA decays slowly so inter-beat gaps stay calm
+      const targetScale = Math.max(180, maxDev * 1.15);
+      if (targetScale > this.runningAdcScale) {
+        this.runningAdcScale = 0.75 * targetScale + 0.25 * this.runningAdcScale;
+      } else {
+        this.runningAdcScale = 0.92 * this.runningAdcScale + 0.08 * targetScale;
+      }
+      adcScale = this.runningAdcScale;
+    } else if (maxAbs > 1.15) {
+      adcScale = maxDev;
+    }
 
     const normalizedBatch = [];
     for (let i = 0; i < processed.length; i++) {
@@ -123,7 +138,8 @@ class ECGWaveformRenderer {
       this.sampleQueue.push(val);
     }
 
-    if (normalizedBatch.length > 0) {
+    // Only replace the gap-replay cache when batch contains genuine waveform activity (or first batch)
+    if (normalizedBatch.length > 0 && (!isRawAdc || maxDev >= 80 || this.lastNormalizedBatch.length === 0)) {
       this.lastNormalizedBatch = normalizedBatch;
       this.replayIdx = 0;
     }
