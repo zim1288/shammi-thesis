@@ -269,10 +269,14 @@ class ECGWaveformRenderer {
       const dtSec = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
       this.lastFrameMs = now;
 
-      // Gently drain backlog if buffer exceeds ~2.4s without visible speed distortion
-      const effectiveRate = this.sampleQueue.length > 300
-        ? this.sampleRateHz * 1.15
-        : this.sampleRateHz;
+      // Elastic buffer pacing: gently ease speed (0.85x) when buffer runs low (< 120 samples)
+      // and catch up smoothly (1.15x) when ahead (> 300 samples) to prevent network-jitter gaps
+      let effectiveRate = this.sampleRateHz;
+      if (this.sampleQueue.length > 300) {
+        effectiveRate = this.sampleRateHz * 1.15;
+      } else if (this.sampleQueue.length > 0 && this.sampleQueue.length < 120) {
+        effectiveRate = this.sampleRateHz * 0.85;
+      }
 
       this.sampleAccumulator += dtSec * effectiveRate;
       const steps = Math.min(12, Math.floor(this.sampleAccumulator));

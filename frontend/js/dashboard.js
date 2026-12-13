@@ -426,9 +426,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // Run periodic fallback poll every 2.5 seconds
   setInterval(fetchLatestTelemetry, APP_CONFIG.pollingIntervalMs);
 
-  // Poll new ECG waveform batches every 1.5 seconds when running in REST Polling mode
+  // Poll new ECG waveform batches every 1.0 second (guarded against overlapping requests)
   if (!APP_CONFIG.mqtt.enabled) {
-    setInterval(pollLatestEcgBatch, 1500);
+    setInterval(pollLatestEcgBatch, 1000);
   }
 
   // =========================================================================

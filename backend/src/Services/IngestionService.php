@@ -105,7 +105,7 @@ class IngestionService {
             'samples'        => array_map('floatval', $samples),
             'start_time'     => $payload['start_time'] ?? date('c'),
             'end_time'       => $payload['end_time'] ?? date('c'),
-            'created_at'     => date('c')
+            'created_at'     => (new \DateTimeImmutable())->format('Y-m-d\TH:i:s.uP')
         ];
 
         $batchId = $this->ecgBatchRepo->insertBatch($batchDoc);
