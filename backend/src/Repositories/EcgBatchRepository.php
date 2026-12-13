@@ -17,7 +17,9 @@ class EcgBatchRepository {
     }
 
     public function insertBatch(array $batch): string {
-        $batch['created_at'] = $batch['created_at'] ?? date('c');
+        if (empty($batch['created_at'])) {
+            $batch['created_at'] = (new \DateTimeImmutable())->format('Y-m-d\TH:i:s.uP');
+        }
         return $this->db->insert($this->collection, $batch);
     }
 

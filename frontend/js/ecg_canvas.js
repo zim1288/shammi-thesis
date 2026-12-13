@@ -3,10 +3,10 @@
  * ESP32 Home Patient Monitoring System
  *
  * Features:
- * - Oscilloscope sweep line with blanking bar (prevents full-canvas redraw lag)
- * - Fixed memory allocation (Circular buffer) to prevent browser memory exhaustion
- * - Safe viewport padding below HUD labels & strict Y-axis clamping
- * - Adaptive DC-offset removal and auto-scaling for 12-bit ESP32 ADC batches
+ * - Real-time 125 Hz synchronized oscilloscope sweep with blanking bar
+ * - Isoelectric baseline continuity (running median tracker eliminates 1s batch seam steps)
+ * - Adaptive continuous filtering (full 25/50 Hz notch when noisy, crisp QRS preservation when clean)
+ * - Rolling EMA auto-gain & flat isoelectric gap handling (never loops out-of-phase fragments)
  * - Automatic Lead-Off flatline handling when LO+/LO- detach
  * - Pause and Resume capabilities
  */
@@ -24,10 +24,12 @@ class ECGWaveformRenderer {
     this.leadDetached = false;
 
     // Configuration options
-    this.sweepSpeed = options.sweepSpeed || 2.5; // pixels per frame
-    this.lineColor = options.lineColor || '#10b981'; // Phosphor green
-    this.lineWidth = options.lineWidth || 2.0;
     this.sampleRateHz = options.sampleRateHz || 125;
+    // Horizontal advance per sample: ~1.5 px/sample => ~187.5 px/s (~5.87s visible across 1100px canvas)
+    this.pxPerSample = options.pxPerSample || ((options.sweepSpeed ? options.sweepSpeed * 0.68 : 1.5));
+    this.sweepSpeed = options.sweepSpeed || 2.5;
+    this.lineColor = options.lineColor || '#10b981';
+    this.lineWidth = options.lineWidth || 2.0;
 
     // Canvas dimensions & safe plot viewport (leaves room for .ecg-top-info and borders)
     this.width = this.canvas.width;
@@ -39,19 +41,23 @@ class ECGWaveformRenderer {
     this.baselineY = (this.minY + this.maxY) / 2;
     this.scaleY = ((this.maxY - this.minY) / 2) * 0.85;
 
-    // Sweep needle position tracking
+    // Sweep needle & real-time delta-time state
     this.currentX = 0;
     this.prevY = this.baselineY;
+    this.lastFrameMs = null;
+    this.sampleAccumulator = 0;
+    this.lastRenderedVal = 0;
 
-    // Circular sample FIFO queue & continuous replay cache for network latency gaps
+    // Circular sample FIFO queue & stateful DSP filters across batch seams
     this.sampleQueue = [];
-    this.maxQueueSize = 1000;
+    this.maxQueueSize = 750;
     this.lastNormalizedBatch = [];
-    this.replayIdx = 0;
     this.isDeviceOnline = true;
-    this.runningAdcScale = 300; // Rolling EMA gain avoids blowing up quiet inter-beat batches
+    this.runningAdcScale = 300;
+    this.runningAdcBaseline = null;
+    this.rawHistory = []; // Last 4 raw samples across batch boundaries
 
-    // Synthetic Fallback Waveform State
+    // Synthetic Fallback Waveform State (used only before first real ESP32 packet arrives)
     this.phase = 0;
     this.lastRealDataTime = 0;
 
@@ -70,38 +76,72 @@ class ECGWaveformRenderer {
 
     const numeric = [];
     let maxAbs = 0;
-    let sum = 0;
 
     for (let i = 0; i < samples.length; i++) {
       const n = Number(samples[i]);
       if (!Number.isFinite(n)) continue;
       numeric.push(n);
-      sum += n;
       const absN = Math.abs(n);
       if (absN > maxAbs) maxAbs = absN;
     }
 
     if (numeric.length === 0) return;
 
-    // Raw 12-bit ESP32 ADC samples (e.g. 0..4095): center around batch mean,
-    // apply 5-point moving average ([1,1,1,1,1]/5) which has exact nulls at 25 Hz & 50 Hz @ 125 SPS
-    // while keeping ~76% of 10 Hz QRS peak energy, then normalize with rolling EMA gain.
+    // 1. Continuous cross-batch filtering (preserves sharp QRS when clean, kills 25/50 Hz ripple when noisy)
     const isRawAdc = maxAbs > 10;
-    const mean = isRawAdc ? (sum / numeric.length) : 0;
-    let processed = numeric.map(n => n - mean);
+    let processed;
 
-    if (isRawAdc && processed.length >= 5) {
-      const smoothed = new Array(processed.length);
-      smoothed[0] = processed[0];
-      smoothed[1] = (processed[0] + processed[1] + processed[2]) / 3;
-      smoothed[processed.length - 2] = (processed[processed.length - 3] + processed[processed.length - 2] + processed[processed.length - 1]) / 3;
-      smoothed[processed.length - 1] = processed[processed.length - 1];
-      for (let i = 2; i < processed.length - 2; i++) {
-        smoothed[i] = (processed[i - 2] + processed[i - 1] + processed[i] + processed[i + 1] + processed[i + 2]) / 5;
+    if (isRawAdc) {
+      // Measure high-frequency alternans vs peak swing to decide between gentle de-glitch vs full 5-tap notch
+      let hfDiffSum = 0;
+      let minV = numeric[0];
+      let maxV = numeric[0];
+      for (let i = 0; i < numeric.length; i++) {
+        if (numeric[i] < minV) minV = numeric[i];
+        if (numeric[i] > maxV) maxV = numeric[i];
+        if (i >= 2) {
+          hfDiffSum += Math.abs(numeric[i] - 2 * numeric[i - 1] + numeric[i - 2]);
+        }
       }
-      processed = smoothed;
+      const swing = Math.max(1, maxV - minV);
+      const avgHfRatio = numeric.length > 2 ? (hfDiffSum / (numeric.length - 2)) / swing : 0;
+      const useStrongNotch = (avgHfRatio > 0.18) || (swing < 120);
+
+      const padded = this.rawHistory.concat(numeric);
+      const offset = this.rawHistory.length;
+      const filteredRaw = new Array(numeric.length);
+
+      for (let i = 0; i < numeric.length; i++) {
+        const pIdx = offset + i;
+        if (useStrongNotch && pIdx >= 4) {
+          filteredRaw[i] = (
+            padded[pIdx - 4] + padded[pIdx - 3] + padded[pIdx - 2] + padded[pIdx - 1] + padded[pIdx]
+          ) / 5;
+        } else if (pIdx >= 2) {
+          filteredRaw[i] = 0.15 * padded[pIdx - 2] + 0.70 * padded[pIdx - 1] + 0.15 * padded[pIdx];
+        } else if (pIdx >= 1) {
+          filteredRaw[i] = 0.30 * padded[pIdx - 1] + 0.70 * padded[pIdx];
+        } else {
+          filteredRaw[i] = padded[pIdx];
+        }
+      }
+      this.rawHistory = numeric.slice(-4);
+
+      // 2. Estimate isoelectric baseline via batch median (immune to QRS peaks shifting batch mean)
+      const sorted = filteredRaw.slice().sort((a, b) => a - b);
+      const batchMedian = sorted[Math.floor(sorted.length / 2)];
+      if (this.runningAdcBaseline === null) {
+        this.runningAdcBaseline = batchMedian;
+      } else {
+        this.runningAdcBaseline = 0.75 * this.runningAdcBaseline + 0.25 * batchMedian;
+      }
+
+      processed = filteredRaw.map(n => n - this.runningAdcBaseline);
+    } else {
+      processed = numeric.slice();
     }
 
+    // 3. Rolling EMA gain tracker so quiet baseline periods stay flat & R-peaks stay consistent
     let maxDev = 0;
     if (isRawAdc) {
       for (let i = 0; i < processed.length; i++) {
@@ -109,13 +149,11 @@ class ECGWaveformRenderer {
         if (dev > maxDev) maxDev = dev;
       }
     } else if (maxAbs > 1.15) {
-      // Pre-scaled values slightly exceeding [-1.15, 1.15] get normalized cleanly
       maxDev = maxAbs;
     }
 
     let adcScale = 1.0;
     if (isRawAdc) {
-      // Floor of 180 keeps baseline hum small; EMA decays slowly so inter-beat gaps stay calm
       const targetScale = Math.max(180, maxDev * 1.15);
       if (targetScale > this.runningAdcScale) {
         this.runningAdcScale = 0.75 * targetScale + 0.25 * this.runningAdcScale;
@@ -130,7 +168,6 @@ class ECGWaveformRenderer {
     const normalizedBatch = [];
     for (let i = 0; i < processed.length; i++) {
       if (this.sampleQueue.length >= this.maxQueueSize) {
-        // Drop oldest sample to keep live stream fresh without overflowing queue
         this.sampleQueue.shift();
       }
       const val = processed[i] / adcScale;
@@ -138,10 +175,8 @@ class ECGWaveformRenderer {
       this.sampleQueue.push(val);
     }
 
-    // Only replace the gap-replay cache when batch contains genuine waveform activity (or first batch)
     if (normalizedBatch.length > 0 && (!isRawAdc || maxDev >= 80 || this.lastNormalizedBatch.length === 0)) {
       this.lastNormalizedBatch = normalizedBatch;
-      this.replayIdx = 0;
     }
   }
 
@@ -164,103 +199,119 @@ class ECGWaveformRenderer {
    */
   togglePause() {
     this.isPaused = !this.isPaused;
+    if (!this.isPaused) {
+      this.lastFrameMs = null;
+    }
     return this.isPaused;
   }
 
   /**
-   * Synthetic P-Q-R-S-T wave generator for fallback / demo
+   * Synthetic P-Q-R-S-T wave generator for initial boot preview before hardware connects
    */
   getSyntheticSample() {
     if (this.leadDetached) {
-      // Electrode detached: return low-amplitude baseline noise / 50Hz hum
-      return (Math.random() - 0.5) * 0.08;
+      return (Math.random() - 0.5) * 0.04;
     }
 
-    this.phase = (this.phase + 0.018) % 1.0;
+    // Advance phase at ~72 BPM equivalent when stepped at 125 Hz (0.0096 per sample)
+    this.phase = (this.phase + 0.0096) % 1.0;
     let v = 0;
 
-    // P-wave
     if (this.phase > 0.15 && this.phase < 0.25) {
       v += Math.sin((this.phase - 0.15) * Math.PI / 0.10) * 0.18;
-    }
-    // Q-dip
-    else if (this.phase >= 0.35 && this.phase < 0.38) {
+    } else if (this.phase >= 0.35 && this.phase < 0.38) {
       v -= Math.sin((this.phase - 0.35) * Math.PI / 0.03) * 0.14;
-    }
-    // R-peak
-    else if (this.phase >= 0.38 && this.phase < 0.43) {
+    } else if (this.phase >= 0.38 && this.phase < 0.43) {
       v += Math.sin((this.phase - 0.38) * Math.PI / 0.05) * 1.05;
-    }
-    // S-dip
-    else if (this.phase >= 0.43 && this.phase < 0.47) {
+    } else if (this.phase >= 0.43 && this.phase < 0.47) {
       v -= Math.sin((this.phase - 0.43) * Math.PI / 0.04) * 0.32;
-    }
-    // T-wave
-    else if (this.phase >= 0.60 && this.phase < 0.78) {
+    } else if (this.phase >= 0.60 && this.phase < 0.78) {
       v += Math.sin((this.phase - 0.60) * Math.PI / 0.18) * 0.28;
     }
 
-    // Physiological baseline wander
-    v += (Math.random() - 0.5) * 0.03;
+    v += (Math.random() - 0.5) * 0.02;
     return v;
   }
 
+  _nextSampleValue() {
+    let sampleVal;
+    if (this.sampleQueue.length > 0) {
+      sampleVal = this.sampleQueue.shift();
+    } else if (this.leadDetached) {
+      sampleVal = 0;
+    } else if (this.lastRealDataTime > 0) {
+      // Hold smooth flat isoelectric baseline during short network stalls instead of splicing out-of-phase beats
+      this.lastRenderedVal *= 0.80;
+      if (Math.abs(this.lastRenderedVal) < 0.005) this.lastRenderedVal = 0;
+      sampleVal = this.lastRenderedVal;
+    } else {
+      sampleVal = this.getSyntheticSample();
+    }
+
+    if (Math.abs(sampleVal) > 10) {
+      sampleVal = (sampleVal - 2048.0) / 1800.0;
+    }
+
+    this.lastRenderedVal = sampleVal;
+    return sampleVal;
+  }
+
   /**
-   * 60fps Animation Loop
+   * Delta-Time Synchronized 125 Hz Animation Loop
    */
-  animate() {
+  animate(nowMs) {
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+
     if (!this.isPaused) {
-      const stepX = this.sweepSpeed;
-      const nextX = this.currentX + stepX;
-
-      // Erase ahead bar (creates traditional medical phosphor wipe needle)
-      this.ctx.clearRect(this.currentX, 0, stepX + 16, this.height);
-
-      // Determine next voltage value
-      let sampleVal;
-      if (this.sampleQueue.length > 0) {
-        sampleVal = this.sampleQueue.shift();
-      } else if (this.leadDetached) {
-        sampleVal = (Math.random() - 0.5) * 0.06;
-      } else if (this.isDeviceOnline && this.lastRealDataTime > 0 && (Date.now() - this.lastRealDataTime) < 12000 && this.lastNormalizedBatch.length > 0) {
-        // Smoothly bridge 1-4s HTTP/TLS upload latency gaps using the latest live ECG cycle
-        sampleVal = this.lastNormalizedBatch[this.replayIdx % this.lastNormalizedBatch.length];
-        this.replayIdx++;
-      } else if (!this.isDeviceOnline && this.lastRealDataTime > 0) {
-        // Device turned off after streaming: hold flat baseline
-        sampleVal = 0;
-      } else {
-        sampleVal = this.getSyntheticSample();
+      if (this.lastFrameMs === null) {
+        this.lastFrameMs = now;
       }
+      const dtSec = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
+      this.lastFrameMs = now;
 
-      // Auto-normalize raw 12-bit ADC integers if any unscaled sample enters directly
-      if (Math.abs(sampleVal) > 10) {
-        sampleVal = (sampleVal - 2048.0) / 1800.0;
-      }
+      // Gently drain backlog if buffer exceeds ~2.4s without visible speed distortion
+      const effectiveRate = this.sampleQueue.length > 300
+        ? this.sampleRateHz * 1.15
+        : this.sampleRateHz;
 
-      // Clamp strictly within safe padded bounds so trace never leaves box or covers top HUD text
-      const clampedVal = Math.max(-1.1, Math.min(1.1, sampleVal));
-      const rawY = this.baselineY - (clampedVal * this.scaleY);
-      const targetY = Math.max(this.minY, Math.min(this.maxY, rawY));
+      this.sampleAccumulator += dtSec * effectiveRate;
+      const steps = Math.min(12, Math.floor(this.sampleAccumulator));
+      this.sampleAccumulator -= steps;
 
-      // Draw vector line
-      this.ctx.beginPath();
-      this.ctx.strokeStyle = this.leadDetached ? '#f87171' : this.lineColor;
-      this.ctx.lineWidth = this.lineWidth;
-      this.ctx.lineCap = 'round';
-      this.ctx.lineJoin = 'round';
+      if (steps > 0) {
+        const totalSweepX = steps * this.pxPerSample;
 
-      this.ctx.moveTo(this.currentX, this.prevY);
-      this.ctx.lineTo(nextX, targetY);
-      this.ctx.stroke();
+        // Clear phosphor wipe bar ahead of the active beam
+        this.ctx.clearRect(this.currentX, 0, totalSweepX + 16, this.height);
 
-      this.prevY = targetY;
-      this.currentX = nextX;
+        this.ctx.beginPath();
+        this.ctx.strokeStyle = this.leadDetached ? '#f87171' : this.lineColor;
+        this.ctx.lineWidth = this.lineWidth;
+        this.ctx.lineCap = 'round';
+        this.ctx.lineJoin = 'round';
+        this.ctx.moveTo(this.currentX, this.prevY);
 
-      // Wrap around screen edge
-      if (this.currentX >= this.width) {
-        this.currentX = 0;
-        this.prevY = this.baselineY;
+        for (let s = 0; s < steps; s++) {
+          const sampleVal = this._nextSampleValue();
+          const clampedVal = Math.max(-1.1, Math.min(1.1, sampleVal));
+          const rawY = this.baselineY - (clampedVal * this.scaleY);
+          const targetY = Math.max(this.minY, Math.min(this.maxY, rawY));
+          const nextX = this.currentX + this.pxPerSample;
+
+          this.ctx.lineTo(nextX, targetY);
+          this.prevY = targetY;
+          this.currentX = nextX;
+
+          if (this.currentX >= this.width) {
+            this.ctx.stroke();
+            this.currentX = 0;
+            this.prevY = targetY;
+            this.ctx.clearRect(0, 0, 20, this.height);
+            this.ctx.beginPath();
+            this.ctx.moveTo(0, this.prevY);
+          }
+        }
+        this.ctx.stroke();
       }
     }
 
